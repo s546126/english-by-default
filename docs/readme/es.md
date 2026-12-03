@@ -37,9 +37,10 @@ You type: "帮我重构这个函数,保持接口不变"
    │                   You: "refactor this function but keep the interface unchanged"
    │                   LLM judge: ✅ score 93 — allowed through, pair logged
    │                   (type giveup at any point to get the English phrasing and continue)
+   │                   (or type cancel / 取消 to drop it; /commands still pass through)
    │
    ├─ warn mode  ──→ ⚠️ Warned, auto-translated to English, and logged
-   ├─ log mode   ──→ Silently translated and logged
+   ├─ log mode   ──→ Logged only (Claude Code hook: no translation at submit time; filled in at review)
    └─ hits a stopword (e.g. "urgent"/"紧急") ──→ ⚡ block skipped, allowed straight through, still logged
 ```
 
@@ -144,6 +145,11 @@ Inicia un panel de solo lectura local (usando el módulo `http` de Node puro, si
 
 - **Juicio semántico** — en modo `block`, el LLM compara tu reescritura en inglés con el original en cuanto a significado, no solo en cuanto a idioma (umbral por defecto: puntuación ≥ 70, configurable mediante `judgeThreshold` en `config.json`). Un desajuste recibe una pista, nunca la traducción completa, así que tienes que resolverlo tú mismo.
 - **giveup** — escribe `giveup` en cualquier prompt de bloqueo/reescritura para rendirte; se te muestra la traducción al inglés y se deja pasar, y el par se sigue registrando para su repaso.
+- **cancel** — mientras un prompt está bloqueado, escribe `cancel` (o `取消`) para descartarlo: no se traduce ni se registra nada, y puedes enviar una petición nueva. Los comandos con barra (`/help`, `/clear`, ...) y los comandos de shell con `!` siguen pasando directamente durante el bloqueo, y el original pendiente de reescribir se conserva. Una reescritura que contiene una palabra de emergencia levanta el bloqueo y se registra como cualquier otra palabra de emergencia.
+- **warn / log** — en modo `warn` la traducción automática se pasa al modelo solo como referencia; tu prompt original es el que manda. En modo `log` no se traduce nada al enviar ni se inyecta nada en la conversación: el original se registra con la parte en inglés vacía, que se completa de forma diferida la próxima vez que repases o hagas un quiz de esa entrada. Esto describe el hook de Claude Code; el envoltorio `ebd x` sigue traduciendo los argumentos no ingleses al enviar en modo `warn` / `log` y pasa la traducción al inglés al comando envuelto (ver `docs/ADAPTERS.md`).
+- **Timeout** — cada llamada al LLM expira a los 20 s por defecto (`llm.timeoutMs` en `config.json`), y entonces el prompt pasa (fail-open).
+- **Qué se inspecciona** — los bloques cercados (```` ``` ````, `~~~` y cercas de 4+ backticks que envuelven un ```` ``` ```` anidado) y el código en línea se ignoran al detectar texto no inglés. Las palabras de emergencia en inglés solo coinciden como palabra completa (`asap` no salta con `pasapalabra`). `ebd x` deja intactos los archivos existentes, las flags (`-x`, `--opt=...`) y los argumentos con forma de ruta (`./`, `../`, `/`, `~/`).
+- **Seguridad local** — `config.json` se escribe con permisos `0600`; mejor usa `ebd provider ... --key-env NOMBRE` en vez de `--key`, para que la clave nunca acabe en el archivo. El dashboard rechaza cualquier petición cuya cabecera `Host` no sea `127.0.0.1` / `localhost` / `[::1]` (protección contra DNS rebinding).
 - **Cola** — almacenada en `~/.english-by-default/queue.jsonl`, un objeto JSON por línea, limitada por defecto a las 1000 entradas más recientes (`queueSize` en `config.json`).
 - **Stopwords (palabras de emergencia)** — las entradas que pasan gracias a una coincidencia de stopword se registran sin traducción síncrona (para que nada retrase una emergencia real); la versión en inglés se rellena de forma diferida la próxima vez que repases o hagas un quiz de esa entrada.
 - **Fail-open** — cualquier fallo en la llamada al LLM, tiempo de espera agotado, o excepción del hook deja pasar el prompt sin modificar. Esta herramienta nunca debe ser la razón por la que se bloquee un trabajo legítimo.

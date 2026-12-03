@@ -37,9 +37,10 @@ You type: "帮我重构这个函数,保持接口不变"
    │                   You: "refactor this function but keep the interface unchanged"
    │                   LLM judge: ✅ score 93 — allowed through, pair logged
    │                   (type giveup at any point to get the English phrasing and continue)
+   │                   (or type cancel / 取消 to drop it; /commands still pass through)
    │
    ├─ warn mode  ──→ ⚠️ Warned, auto-translated to English, and logged
-   ├─ log mode   ──→ Silently translated and logged
+   ├─ log mode   ──→ Logged only (Claude Code hook: no translation at submit time; filled in at review)
    └─ hits a stopword (e.g. "urgent"/"紧急") ──→ ⚡ block skipped, allowed straight through, still logged
 ```
 
@@ -144,6 +145,11 @@ Start een lokaal alleen-lezen dashboard (met de gewone Node-module `http`, zonde
 
 - **Semantische beoordeling** — in `block`-modus vergelijkt de LLM jouw Engelse herschrijving met het origineel op betekenis, niet alleen op taal (standaarddrempel: score ≥ 70, instelbaar via `judgeThreshold` in `config.json`). Bij een mismatch krijg je een hint, nooit de volledige vertaling, zodat je het zelf moet uitzoeken.
 - **giveup** — typ `giveup` bij elke block-/herschrijfprompt om eruit te stappen; je krijgt de Engelse vertaling te zien, die wordt doorgelaten, en het paar wordt alsnog gelogd voor review.
+- **cancel** — zolang een prompt geblokkeerd is, typ je `cancel` (of `取消`) om hem te laten vallen: er wordt niets vertaald of gelogd, en je kunt meteen een nieuw verzoek sturen. Slash-commando's (`/help`, `/clear`, ...) en shell-commando's met `!` gaan tijdens de blokkade gewoon direct door, en het origineel dat nog herschreven moet worden blijft bewaard. Een herschrijving met een noodwoord erin heft de blokkade op en wordt gelogd zoals elke andere noodwoord-treffer.
+- **warn / log** — in `warn`-modus krijgt het model de machinevertaling alleen ter referentie; je oorspronkelijke prompt blijft leidend. In `log`-modus wordt bij het versturen niets vertaald en niets in het gesprek geïnjecteerd: het origineel wordt gelogd met een lege Engelse kant, die pas bij de volgende review of quiz van dat item lui wordt aangevuld. Dit beschrijft de Claude Code-hook; de `ebd x`-wrapper vertaalt niet-Engelse argumenten in `warn`- / `log`-modus nog steeds bij het versturen en geeft de Engelse vertaling door aan het omhulde commando (zie `docs/ADAPTERS.md`).
+- **Timeout** — elke LLM-aanroep verloopt standaard na 20 s (`llm.timeoutMs` in `config.json`), waarna de prompt wordt doorgelaten (fail-open).
+- **Wat er wordt gecontroleerd** — omheinde blokken (```` ``` ````, `~~~` en omheiningen van 4+ backticks rond een geneste ```` ``` ````) en inline code tellen niet mee bij het detecteren van niet-Engels. Engelse noodwoorden matchen alleen als heel woord (`asap` slaat niet aan op `pasapalabra`). `ebd x` laat bestaande bestanden, flags (`-x`, `--opt=...`) en padachtige argumenten (`./`, `../`, `/`, `~/`) ongemoeid.
+- **Lokale veiligheid** — `config.json` wordt geschreven met rechten `0600`; gebruik liever `ebd provider ... --key-env NAAM` dan `--key`, zodat de sleutel zelf nooit in het bestand belandt. Het dashboard weigert elk verzoek waarvan de `Host`-header niet `127.0.0.1` / `localhost` / `[::1]` is (bescherming tegen DNS-rebinding).
 - **Wachtrij** — opgeslagen in `~/.english-by-default/queue.jsonl`, één JSON-object per regel, standaard begrensd tot de meest recente 1000 items (`queueSize` in `config.json`).
 - **Stopwoorden** — items die worden doorgelaten via een stopwoord-match worden gelogd zonder synchrone vertaling (zodat niets een echte noodsituatie vertraagt); de Engelse versie wordt lui aangevuld de volgende keer dat je dat item reviewt of quizt.
 - **Fail-open** — elke mislukte LLM-aanroep, timeout of hook-uitzondering laat de prompt ongewijzigd door. Deze tool mag nooit de reden zijn dat legitiem werk wordt geblokkeerd.

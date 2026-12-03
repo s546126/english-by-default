@@ -37,9 +37,10 @@ You type: "帮我重构这个函数,保持接口不变"
    │                   You: "refactor this function but keep the interface unchanged"
    │                   LLM judge: ✅ score 93 — allowed through, pair logged
    │                   (type giveup at any point to get the English phrasing and continue)
+   │                   (or type cancel / 取消 to drop it; /commands still pass through)
    │
    ├─ warn mode  ──→ ⚠️ Warned, auto-translated to English, and logged
-   ├─ log mode   ──→ Silently translated and logged
+   ├─ log mode   ──→ Logged only (Claude Code hook: no translation at submit time; filled in at review)
    └─ hits a stopword (e.g. "urgent"/"紧急") ──→ ⚡ block skipped, allowed straight through, still logged
 ```
 
@@ -144,6 +145,11 @@ Avvia una dashboard locale in sola lettura (modulo `http` di Node puro, senza di
 
 - **Giudizio semantico** — in modalità `block`, la tua riscrittura in inglese viene confrontata con l'originale dall'LLM in base al significato, non solo alla lingua (soglia predefinita: punteggio ≥ 70, configurabile tramite `judgeThreshold` in `config.json`). Una mancata corrispondenza riceve un suggerimento, mai la traduzione completa, così devi arrivarci da solo.
 - **giveup** — digita `giveup` in qualsiasi prompt di blocco/riscrittura per arrenderti; ti viene mostrata la traduzione in inglese, che viene lasciata passare, e la coppia viene comunque registrata per la revisione.
+- **cancel** — mentre un prompt è bloccato, digita `cancel` (o `取消`) per scartarlo: niente viene tradotto né registrato, e puoi inviare subito una nuova richiesta. I comandi slash (`/help`, `/clear`, ...) e i comandi shell con `!` passano comunque direttamente durante il blocco, e l'originale in attesa di riscrittura viene conservato. Una riscrittura che contiene una parola di emergenza toglie il blocco e viene registrata come qualsiasi altra parola di emergenza.
+- **warn / log** — in modalità `warn` la traduzione automatica viene passata al modello solo come riferimento; fa fede il tuo prompt originale. In modalità `log` non si traduce nulla all'invio e non si inietta nulla nella conversazione: l'originale viene registrato con la parte inglese vuota, compilata in modo pigro alla prossima revisione o quiz di quella voce. Questo descrive l'hook di Claude Code; il wrapper `ebd x` continua a tradurre gli argomenti non inglesi all'invio in modalità `warn` / `log` e passa la traduzione inglese al comando avvolto (vedi `docs/ADAPTERS.md`).
+- **Timeout** — ogni chiamata all'LLM scade dopo 20 s per impostazione predefinita (`llm.timeoutMs` in `config.json`), e a quel punto il prompt viene lasciato passare (fail-open).
+- **Cosa viene ispezionato** — i blocchi recintati (```` ``` ````, `~~~` e recinti di 4+ backtick che racchiudono un ```` ``` ```` annidato) e il codice inline vengono ignorati nel rilevamento del non inglese. Le parole di emergenza inglesi corrispondono solo come parola intera (`asap` non scatta su `pasapalabra`). `ebd x` lascia intatti file esistenti, flag (`-x`, `--opt=...`) e argomenti a forma di percorso (`./`, `../`, `/`, `~/`).
+- **Sicurezza locale** — `config.json` viene scritto con permessi `0600`; meglio usare `ebd provider ... --key-env NOME` invece di `--key`, così la chiave stessa non finisce mai nel file. La dashboard rifiuta qualsiasi richiesta il cui header `Host` non sia `127.0.0.1` / `localhost` / `[::1]` (protezione dal DNS rebinding).
 - **Coda** — memorizzata in `~/.english-by-default/queue.jsonl`, un oggetto JSON per riga, limitata per impostazione predefinita alle 1000 voci più recenti (`queueSize` in `config.json`).
 - **Stopwords** — le voci lasciate passare grazie a una corrispondenza con una stopword vengono registrate senza una traduzione sincrona (così nulla rallenta una vera emergenza); la versione inglese viene compilata in modo pigro (lazy) la volta successiva che rivedi o fai un quiz su quella voce.
 - **Fail-open** — qualsiasi fallimento della chiamata all'LLM, timeout o eccezione dell'hook lascia passare il prompt invariato. Questo strumento non deve mai essere la ragione per cui un lavoro legittimo viene bloccato.

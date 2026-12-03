@@ -347,3 +347,312 @@ test("state.getPending: pending.json 不存在时直接返回 null,不创建锁�
   assert.equal(state.getPending("nobody"), null);
   assert.equal(fs.existsSync(statePath + ".lock"), false);
 });
+
+// ---------------------------------------------------------------------------
+// 审计修复回归测试(fix/audit-p0-hardening)
+// ---------------------------------------------------------------------------
+
+const config = require("../src/config");
+const gate = require("../src/gate");
+const web = require("../src/web");
+const http = require("http");
+
+const FAKE_LLM = path.join(__dirname, "fake-llm.js");
+
+function gateCfg(overrides) {
+  return {
+    ...config.DEFAULTS,
+    mode: "block",
+    llm: { ...config.DEFAULTS.llm, provider: "cli", command: ["node", FAKE_LLM] },
+    ...(overrides || {})
+  };
+}
+
+// 用一个"被调用就留痕"的 LLM 命令,证明某条路径根本没有调用 LLM
+function tracingCfg(mode, markerPath) {
+  const script = `require("fs").appendFileSync(${JSON.stringify(markerPath)}, "called\\n"); console.log("Translated text")`;
+  return gateCfg({ mode, llm: { ...config.DEFAULTS.llm, provider: "cli", command: ["node", "-e", script] } });
+}
+
+function startBlocked(cfg, sid, text) {
+  state.clearPending(sid);
+  const r = gate.decide(cfg, sid, text || "帮我重构这个函数", "test");
+  assert.equal(r.action, "block");
+  assert.ok(state.getPending(sid));
+}
+
+test("E1 gate: pending 态下斜杠命令 / ! 透传直接放行,不动 pending 也不入队", () => {
+  const cfg = gateCfg();
+  queue.saveQueue([]);
+  startBlocked(cfg, "e1-slash");
+  for (const cmd of ["/help", "/clear", "/plugin:install foo", "/compact keep the API notes", "!ls -la"]) {
+    const r = gate.decide(cfg, "e1-slash", cmd, "test");
+    assert.equal(r.action, "allow", cmd);
+    assert.ok(state.getPending("e1-slash"), "pending 应保留: " + cmd);
+  }
+  assert.equal(queue.loadQueue().length, 0);
+  state.clearPending("e1-slash");
+});
+
+test("E1 gate: pending 态下以路径开头的英文重写(/usr/local ...)不算斜杠命令,仍走语义判定", () => {
+  assert.equal(gate.isCommandPassthrough("/usr/local/bin is where it should go"), false);
+  assert.equal(gate.isCommandPassthrough("/help"), true);
+  const cfg = gateCfg();
+  queue.saveQueue([]);
+  startBlocked(cfg, "e1-path");
+  const r = gate.decide(cfg, "e1-path", "/usr/local/bin please refactor this function", "test");
+  assert.equal(r.action, "allow");
+  assert.equal(state.getPending("e1-path"), null);
+  assert.equal(queue.loadQueue().at(-1).mode, "rewrite");
+});
+
+test("E1 gate: pending 态下 cancel / 取消 清掉 pending,block 并提示已取消,不入队", () => {
+  const cfg = gateCfg();
+  for (const word of ["cancel", "  Cancel ", "取消"]) {
+    queue.saveQueue([]);
+    startBlocked(cfg, "e1-cancel");
+    const r = gate.decide(cfg, "e1-cancel", word, "test");
+    assert.equal(r.action, "block", word);
+    assert.equal(r.reason, i18n.t("zh", "cancelled"));
+    assert.equal(state.getPending("e1-cancel"), null);
+    assert.equal(queue.loadQueue().length, 0);
+    // 取消后下一条无关英文 prompt 正常放行,不会被旧原文拦住
+    assert.equal(gate.decide(cfg, "e1-cancel", "just a normal english prompt", "test").action, "allow");
+  }
+  assert.deepEqual(config.DEFAULTS.cancelWords, ["cancel", "取消"]);
+});
+
+test("E1 detect.isCancel: 整句精确匹配,不是包含匹配", () => {
+  assert.equal(detect.isCancel("cancel", ["cancel", "取消"]), true);
+  assert.equal(detect.isCancel("取消", ["cancel", "取消"]), true);
+  assert.equal(detect.isCancel("cancel the subscription flow", ["cancel"]), false);
+  assert.equal(detect.isCancel("cancel", undefined), false);
+});
+
+test("漏项1 gate: pending 态下命中紧急词 -> 清 pending + 按 stopword 入队 + 放行", () => {
+  const cfg = gateCfg();
+  queue.saveQueue([]);
+  startBlocked(cfg, "miss1");
+  const r = gate.decide(cfg, "miss1", "紧急:线上挂了快看看", "test");
+  assert.equal(r.action, "allow");
+  assert.equal(state.getPending("miss1"), null);
+  const last = queue.loadQueue().at(-1);
+  assert.equal(last.mode, "stopword");
+  assert.equal(last.skipped, true);
+  assert.equal(last.original, "紧急:线上挂了快看看");
+  assert.equal(last.english, null);
+
+  // 紧急输入本身是英文时,记录被放下的非英文原文,而不是这句英文
+  queue.saveQueue([]);
+  startBlocked(cfg, "miss1", "帮我写一个排序算法");
+  const r2 = gate.decide(cfg, "miss1", "urgent: prod is down, look now", "test");
+  assert.equal(r2.action, "allow");
+  assert.equal(state.getPending("miss1"), null);
+  assert.equal(queue.loadQueue().at(-1).original, "帮我写一个排序算法");
+});
+
+test("E2-log gate: log 模式不同步调用翻译、english 记 null、不注入 additionalContext", () => {
+  const marker = path.join(TMP_HOME, "log-llm-called");
+  fs.rmSync(marker, { force: true });
+  queue.saveQueue([]);
+  const r = gate.decide(tracingCfg("log", marker), "e2-log", "帮我写个爬虫", "test");
+  assert.equal(r.action, "allow");
+  assert.equal(r.additionalContext, undefined);
+  assert.equal(r.systemMessage, undefined);
+  assert.equal(fs.existsSync(marker), false, "log 模式不应调用 LLM");
+  const last = queue.loadQueue().at(-1);
+  assert.equal(last.mode, "log");
+  assert.equal(last.english, null);
+});
+
+test("E2-warn gate: warn 模式仍翻译,但上下文措辞是仅供参考、用户原文为准", () => {
+  const marker = path.join(TMP_HOME, "warn-llm-called");
+  fs.rmSync(marker, { force: true });
+  queue.saveQueue([]);
+  const r = gate.decide(tracingCfg("warn", marker), "e2-warn", "帮我写个爬虫", "test");
+  assert.equal(r.action, "allow");
+  assert.equal(fs.existsSync(marker), true);
+  assert.match(r.additionalContext, /for reference only; the user's original prompt is authoritative/);
+  assert.doesNotMatch(r.additionalContext, /treat this English version as the user's request/);
+  assert.match(r.additionalContext, /Translated text/);
+  assert.equal(queue.loadQueue().at(-1).english, "Translated text");
+});
+
+test("E3 llm.extractJSON: 字符串里的花括号/转义引号不参与配平", () => {
+  assert.deepEqual(
+    llm.extractJSON('Result: {"hint": "use {} not }", "score": 40} trailing } junk'),
+    { hint: "use {} not }", score: 40 }
+  );
+  assert.deepEqual(
+    llm.extractJSON('{"feedback": "say \\"hi}\\" instead", "better": "a \\\\ b {"}'),
+    { feedback: 'say "hi}" instead', better: "a \\ b {" }
+  );
+  assert.throws(() => llm.extractJSON('{"hint": "unterminated }'), /unbalanced JSON in llm output/);
+});
+
+test("漏项2 config: 默认 LLM 超时 20s,hooks.json 的 timeout(秒)仍大于它", () => {
+  assert.equal(config.DEFAULTS.llm.timeoutMs, 20000);
+  const hooks = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "hooks", "hooks.json"), "utf8"));
+  const hookTimeoutSec = hooks.hooks.UserPromptSubmit[0].hooks[0].timeout;
+  assert.ok(hookTimeoutSec * 1000 > config.DEFAULTS.llm.timeoutMs, `hook timeout ${hookTimeoutSec}s 必须 > timeoutMs`);
+  assert.ok(hookTimeoutSec < 120, "hook timeout 应随 timeoutMs 一起下调");
+  const bin = fs.readFileSync(path.join(__dirname, "..", "bin", "ebd.js"), "utf8");
+  assert.equal(hookTimeoutSec, config.HOOK_TIMEOUT_SEC, "hooks.json 与 config.HOOK_TIMEOUT_SEC 一致");
+  assert.match(bin, /timeout: HOOK_TIMEOUT_SEC \}/, "ebd install 写入的 timeout 用同一个常量");
+});
+
+test("漏项2 config: 升级用户 config.json 里钉死的旧默认 90000 不再生效,实际超时始终低于 hook 超时", () => {
+  const p = path.join(HOME, "config.json");
+  const hooks = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "hooks", "hooks.json"), "utf8"));
+  const hookBudgetMs = hooks.hooks.UserPromptSubmit[0].hooks[0].timeout * 1000;
+  try {
+    // 模拟旧版 saveConfig:整份合并配置(含旧默认 timeoutMs 90000)落盘
+    fs.writeFileSync(p, JSON.stringify({ ...config.DEFAULTS, mode: "warn", llm: { ...config.DEFAULTS.llm, timeoutMs: 90000 } }));
+    let cfg = config.loadConfig();
+    assert.equal(cfg.mode, "warn");
+    assert.equal(cfg.llm.timeoutMs, config.DEFAULTS.llm.timeoutMs);
+    assert.ok(cfg.llm.timeoutMs < hookBudgetMs);
+
+    // 再存一次:等于默认值的 timeoutMs 不落盘,以后调默认值不会再被钉住
+    config.saveConfig(cfg);
+    const saved = JSON.parse(fs.readFileSync(p, "utf8"));
+    assert.equal(saved.mode, "warn");
+    assert.equal("timeoutMs" in saved.llm, false);
+    assert.equal(config.loadConfig().llm.timeoutMs, config.DEFAULTS.llm.timeoutMs);
+
+    // 用户主动设的值保留,但超过 hook 预算的被夹到上限以内
+    fs.writeFileSync(p, JSON.stringify({ llm: { timeoutMs: 30000 } }));
+    assert.equal(config.loadConfig().llm.timeoutMs, 30000);
+    fs.writeFileSync(p, JSON.stringify({ llm: { timeoutMs: 300000 } }));
+    cfg = config.loadConfig();
+    assert.equal(cfg.llm.timeoutMs, config.MAX_LLM_TIMEOUT_MS);
+    assert.ok(cfg.llm.timeoutMs < hookBudgetMs);
+  } finally {
+    fs.rmSync(p, { force: true });
+  }
+});
+
+test("E9 web.isAllowedHost: 只放行回环地址 Host", () => {
+  for (const h of ["127.0.0.1", "127.0.0.1:4173", "localhost", "LOCALHOST:8080", "[::1]", "[::1]:4173"]) {
+    assert.equal(web.isAllowedHost(h), true, h);
+  }
+  for (const h of ["evil.com", "evil.com:4173", "127.0.0.1.evil.com", "localhost.evil.com", "", undefined, "127.0.0.1:abc"]) {
+    assert.equal(web.isAllowedHost(h), false, String(h));
+  }
+});
+
+test("E9 web.startServer: 非本机 Host 头返回 403,本机 Host 正常 200", async () => {
+  const origLog = console.log;
+  console.log = () => {};
+  const server = web.startServer({}, 0);
+  try {
+    await new Promise((r) => (server.listening ? r() : server.once("listening", r)));
+    const port = server.address().port;
+    const get = (host) => new Promise((resolve, reject) => {
+      const req = http.request({ host: "127.0.0.1", port, path: "/api/stats", headers: { Host: host } }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(await get("attacker.example:" + port), 403);
+    assert.equal(await get("127.0.0.1:" + port), 200);
+    assert.equal(await get("localhost:" + port), 200);
+  } finally {
+    console.log = origLog;
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test("E7 config.saveConfig: config.json 权限为 0600(含已存在的 0644 旧文件)", () => {
+  const p = path.join(HOME, "config.json");
+  fs.writeFileSync(p, "{}\n", { mode: 0o644 });
+  fs.chmodSync(p, 0o644);
+  config.saveConfig({ mode: "block" });
+  assert.equal(fs.statSync(p).mode & 0o777, 0o600);
+  fs.rmSync(p);
+  config.saveConfig({ mode: "warn" });
+  assert.equal(fs.statSync(p).mode & 0o777, 0o600);
+  fs.rmSync(p);
+});
+
+test("E4 detect.isNonEnglish: ~~~ 围栏与 4+ 反引号围栏(内嵌 ```)里的非英文不计入", () => {
+  assert.equal(detect.isNonEnglish("explain this:\n~~~\n// 中文注释\n~~~"), false);
+  assert.equal(detect.isNonEnglish("explain this:\n````md\n```js\n// 中文注释\n```\n说明文字\n````"), false);
+  // 内层 ``` 不能提前闭合外层 ````:否则 "说明文字" 会漏在外面被判成非英文
+  assert.equal(detect.stripQuoted("````\n```\n中文\n```\n说明\n````").includes("说明"), false);
+  // ~~~ 不能被 ``` 闭合
+  assert.equal(detect.isNonEnglish("~~~\ncode\n```\n中文正文"), true);
+  // 围栏之外的非英文正文照常判定
+  assert.equal(detect.isNonEnglish("解释一下:\n~~~\nconst x = 1;\n~~~"), true);
+});
+
+test("E6 bin/ebd.shouldGateArg: 已存在路径、flag、路径形态参数不进关卡,自然语言才进", () => {
+  const { shouldGateArg } = require("../bin/ebd.js");
+  const existing = path.join(TMP_HOME, "报告文件.md");
+  fs.writeFileSync(existing, "x");
+  try {
+    const rel = path.relative(process.cwd(), existing);
+    assert.equal(shouldGateArg("帮我重构这个函数"), true);
+    assert.equal(shouldGateArg("please refactor"), false);
+    assert.equal(shouldGateArg(existing), false);
+    assert.equal(shouldGateArg(rel), false);
+    for (const a of ["--prompt=帮我重构", "-m", "./报告.md", "../文档/说明.md", "/tmp/中文目录", "~/文档/笔记.md"]) {
+      assert.equal(shouldGateArg(a), false, a);
+    }
+  } finally {
+    fs.rmSync(existing, { force: true });
+  }
+});
+
+test("E5 detect.hasStopword: ASCII 词按词边界匹配,非 ASCII 词仍是包含匹配", () => {
+  assert.equal(detect.hasStopword("pasapalabra is a game show", ["asap"]), false);
+  assert.equal(detect.hasStopword("incidentally, refactor this", ["incident"]), false);
+  assert.equal(detect.hasStopword("hotfixes are bad", ["hotfix"]), false);
+  assert.equal(detect.hasStopword("need this ASAP!", ["asap"]), true);
+  assert.equal(detect.hasStopword("hotfix: 线上挂了", ["hotfix"]), true);
+  assert.equal(detect.hasStopword("这是紧急情况", ["紧急"]), true);
+  assert.equal(detect.hasStopword("这个线上事故要处理", ["线上事故"]), true);
+  assert.equal(detect.hasStopword("needs c++ help", ["c++"]), true); // 正则元字符被转义
+});
+
+test("E10 config.withLock: 陈旧锁(>10s)被 rename 抢占后清理,fn 正常执行且不留残留文件", () => {
+  const dir = fs.mkdtempSync(path.join(TMP_HOME, "lock-"));
+  const lockPath = path.join(dir, "x.lock");
+  fs.writeFileSync(lockPath, "");
+  const old = new Date(Date.now() - 60 * 1000);
+  fs.utimesSync(lockPath, old, old);
+  const result = config.withLock(lockPath, () => {
+    assert.equal(fs.existsSync(lockPath), true, "持锁期间锁文件存在");
+    return 42;
+  });
+  assert.equal(result, 42);
+  assert.deepEqual(fs.readdirSync(dir), [], "锁和 rename 出来的 .stale 文件都应已删除");
+});
+
+test("E10 config.withLock: 未过期的锁不会被抢,超时抛错", { timeout: 15000 }, () => {
+  const dir = fs.mkdtempSync(path.join(TMP_HOME, "lock-"));
+  const lockPath = path.join(dir, "y.lock");
+  fs.writeFileSync(lockPath, "");
+  assert.throws(() => config.withLock(lockPath, () => 1), /lock timeout/);
+  assert.deepEqual(fs.readdirSync(dir), ["y.lock"]);
+});
+
+test("E10 config.breakStaleLock: 同一把陈旧锁只有一个进程能抢到(rename 原子),误抢到新锁会还原", () => {
+  const dir = fs.mkdtempSync(path.join(TMP_HOME, "lock-"));
+  const lockPath = path.join(dir, "z.lock");
+  fs.writeFileSync(lockPath, "");
+  const old = new Date(Date.now() - 60 * 1000);
+  fs.utimesSync(lockPath, old, old);
+  config.breakStaleLock(lockPath); // 第一个清理者成功
+  assert.deepEqual(fs.readdirSync(dir), []);
+  // 第二个同时判定"陈旧"的进程:rename 拿到 ENOENT,不会去删别人后来建的锁
+  assert.throws(() => config.breakStaleLock(lockPath), { code: "ENOENT" });
+
+  // 判定陈旧之后、rename 之前,锁已被别人换成新锁:rename 抢到的是新锁,要还原回去
+  fs.writeFileSync(lockPath, "fresh");
+  config.breakStaleLock(lockPath);
+  assert.deepEqual(fs.readdirSync(dir), ["z.lock"]);
+  assert.equal(fs.readFileSync(lockPath, "utf8"), "fresh");
+});

@@ -25,8 +25,16 @@ async function askRecall(cfg, rl, entry, index, total) {
   console.log("  " + entry.original.replace(/\n/g, "\n  "));
   const attempt = (await askQuestion(rl, "你的英文表达 (回车跳过): ")).trim();
   if (!attempt) return null;
-  const english = ensureEnglish(cfg, entry);
-  const g = gradeRecall(cfg, entry.original, english, attempt);
+  // 翻译/打分走 LLM,输出可能不是合法 JSON 或服务超时:单条失败只跳过这一条
+  // (返回 null,跟回车跳过一样不改排期),不能让整轮抽查/复习崩掉。
+  let english, g;
+  try {
+    english = ensureEnglish(cfg, entry);
+    g = gradeRecall(cfg, entry.original, english, attempt);
+  } catch (e) {
+    console.log(`  ⚠️ 打分失败，跳过: ${e.message}`);
+    return null;
+  }
   console.log(`  📊 得分 ${g.score} — ${g.feedback}`);
   if (g.better) console.log(`  💡 更地道: ${g.better}`);
   console.log(`  📖 参考: ${english}`);
@@ -97,7 +105,13 @@ async function feynman(cfg) {
   // 优先挑最近得分低的,没有就随机
   const weak = entries.filter((e) => e.lastScore !== null && e.lastScore < 80);
   const entry = (weak.length ? sampleRandom(weak, 1) : sampleRandom(entries, 1))[0];
-  const english = ensureEnglish(cfg, entry);
+  let english;
+  try {
+    english = ensureEnglish(cfg, entry);
+  } catch (e) {
+    console.log(`⚠️ 翻译失败，跳过: ${e.message}`);
+    return;
+  }
   console.log("\n费曼时间。这条表达:");
   console.log("  原文: " + entry.original);
   console.log("  英文: " + english);
@@ -108,7 +122,13 @@ async function feynman(cfg) {
       "\n用最简单的英语,把这个意思讲给一个初学者听 (讲人话,不要背译文):\n> "
     )).trim();
     if (!explanation) return console.log("跳过。");
-    const f = feynmanFeedback(cfg, entry.original, english, explanation);
+    let f;
+    try {
+      f = feynmanFeedback(cfg, entry.original, english, explanation);
+    } catch (e) {
+      console.log(`⚠️ 打分失败，跳过: ${e.message}`);
+      return;
+    }
     console.log(`\n📊 得分 ${f.score}`);
     if (f.gaps) console.log(`🕳 含糊/遗漏: ${f.gaps}`);
     if (f.simpler) console.log(`💡 更简单的说法: ${f.simpler}`);

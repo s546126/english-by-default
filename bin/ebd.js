@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { spawnSync } = require("child_process");
-const { HOME, loadConfig, saveConfig } = require("../src/config");
+const { HOME, HOOK_TIMEOUT_SEC, loadConfig, saveConfig } = require("../src/config");
 const { isNonEnglish, hasStopword, isGiveup } = require("../src/detect");
 const { translate, judgeEquivalence, naturalnessOf } = require("../src/llm");
 const { judgePassed } = require("../src/gate");
@@ -74,7 +74,7 @@ function installClaudeCode() {
   const list = settings.hooks.UserPromptSubmit = settings.hooks.UserPromptSubmit || [];
   const already = JSON.stringify(list).includes("english-by-default") || JSON.stringify(list).includes(HOOK_PATH);
   if (already) return console.log("已安装过,跳过。");
-  list.push({ hooks: [{ type: "command", command: `node "${HOOK_PATH}"`, timeout: 120 }] });
+  list.push({ hooks: [{ type: "command", command: `node "${HOOK_PATH}"`, timeout: HOOK_TIMEOUT_SEC }] });
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, JSON.stringify(settings, null, 2) + "\n");
   console.log(`✅ 已写入 ${p}\n重启 Claude Code 会话后生效。当前模式: ${loadConfig().mode}`);
@@ -151,12 +151,23 @@ async function gateInteractive(cfg, original) {
   }
 }
 
+// 只有自然语言参数才进关卡:已存在的文件/目录、flag(-x / --opt=值)和
+// 路径形态的参数(./ ../ / ~/ 开头)即便含中文文件名也原样透传 ——
+// 否则 `ebd x codex ./报告.md` 会把文件名"翻译"成英文,目标命令找不到文件。
+function shouldGateArg(a) {
+  if (/^(-|\.\/|\.\.\/|\/|~\/)/.test(a)) return false;
+  try {
+    if (fs.existsSync(a)) return false;
+  } catch (_) { /* 非法路径字符等,按普通文本处理 */ }
+  return isNonEnglish(a);
+}
+
 async function cmdX(cfg, argv) {
   if (!argv.length) return console.log("用法: ebd x <tool> [args...]");
   const out = [];
   try {
     for (const a of argv) {
-      out.push(isNonEnglish(a) ? await gateInteractive(cfg, a) : a);
+      out.push(shouldGateArg(a) ? await gateInteractive(cfg, a) : a);
     }
   } catch (e) {
     if (!(e instanceof StdinClosed)) throw e;
@@ -203,7 +214,7 @@ function cmdStats() {
   if (nextTs) console.log(`最近一次复习到期: ${fmtDate(nextTs)}`);
 }
 
-(async () => {
+async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const cfg = loadConfig();
   switch (cmd) {
@@ -288,6 +299,9 @@ function cmdStats() {
         else if (flags[i] === "--model") { cfg.llm.model = val; i++; changed = true; }
       }
       if (changed) saveConfig(cfg);
+      if (flags.includes("--key")) {
+        console.log("⚠️ --key 会把明文 key 写进 config.json(已设为仅本人可读 0600)。更推荐用 --key-env <环境变量名>,只在配置里记变量名。");
+      }
       console.log(`provider: ${cfg.llm.provider}`);
       if (cfg.llm.provider === "cli") {
         console.log(`  command: ${cfg.llm.command.join(" ")}`);
@@ -305,7 +319,14 @@ function cmdStats() {
     default:
       console.log(HELP);
   }
-})().catch((e) => {
-  console.error("ebd error: " + e.message);
-  process.exit(1);
-});
+}
+
+// 被 require(单测)时只导出纯函数,不跑 CLI
+if (require.main === module) {
+  main().catch((e) => {
+    console.error("ebd error: " + e.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { shouldGateArg };
