@@ -35,9 +35,10 @@ You type: "帮我重构这个函数,保持接口不变"
    │                   You: "refactor this function but keep the interface unchanged"
    │                   LLM judge: ✅ score 93 — allowed through, pair logged
    │                   (type giveup at any point to get the English phrasing and continue)
+   │                   (or type cancel / 取消 to drop it; /commands still pass through)
    │
    ├─ warn mode  ──→ ⚠️ Warned, auto-translated to English, and logged
-   ├─ log mode   ──→ Silently translated and logged
+   ├─ log mode   ──→ Logged only (Claude Code hook: no translation at submit time; filled in at review)
    └─ hits a stopword (e.g. "urgent"/"紧急") ──→ ⚡ block skipped, allowed straight through, still logged
 ```
 
@@ -142,6 +143,11 @@ ebd web [port]   # default port 4173
 
 - **语义评判** — 在 `block` 模式下,你的英语重写版本会由 LLM 与原文比对语义,而不只是比对语言本身(默认阈值:得分 ≥ 70,可通过 `config.json` 中的 `judgeThreshold` 配置)。语义不匹配只会得到提示,永远不会拿到完整译文,所以你必须自己把它想明白。
 - **giveup(放弃)** — 在任何拦截/重写提示中输入 `giveup` 即可退出;你会看到英语译文并被直接放行,这一对原文/英文依然会被记录下来供复习。
+- **cancel(取消)** — 消息被拦截时输入 `cancel` 或 `取消`,就会丢弃这条消息:不翻译、不入队,你可以直接发新请求。拦截期间斜杠命令(`/help`、`/clear` ……)和 `!` 开头的 shell 命令照常直通,待重写的原文保留。重写里带紧急词时会解除拦截,并像普通紧急词一样记录。
+- **warn / log** — `warn` 模式下机器译文只作为参考交给模型,你的原文才是准的。`log` 模式提交时不翻译、也不往对话里注入任何内容:原文入队、英文留空,下次复习或测验到这条时再惰性补上。 以上是 Claude Code hook 的行为;`ebd x` 包装器在 `warn` / `log` 模式下仍会在提交时翻译非英文参数,并把英文译文作为参数传给被包装的命令(见 `docs/ADAPTERS.md`)。
+- **超时** — 每次 LLM 调用默认 20 秒超时(`config.json` 里的 `llm.timeoutMs`),超时后直接放行(fail-open)。
+- **哪些内容会被检查** — 围栏代码块(```` ``` ````、`~~~`,以及包着内层 ```` ``` ```` 的 4 个以上反引号围栏)和行内代码不参与非英文判定。英文紧急词按整词匹配(`asap` 不会命中 `pasapalabra`)。`ebd x` 对已存在的文件、flag(`-x`、`--opt=...`)和路径形态的参数(`./`、`../`、`/`、`~/` 开头)原样透传,不进关卡。
+- **本地安全** — `config.json` 以 `0600` 权限写入;推荐用 `ebd provider ... --key-env 变量名` 代替 `--key`,这样 key 本身不会落进文件。仪表盘会拒绝 `Host` 头不是 `127.0.0.1` / `localhost` / `[::1]` 的请求(防 DNS rebinding)。
 - **队列** — 存储在 `~/.english-by-default/queue.jsonl`,每行一个 JSON 对象,默认最多保留最近 1000 条(对应 `config.json` 中的 `queueSize`)。
 - **紧急词(Stopwords)** — 通过紧急词匹配放行的条目,不会同步做翻译(这样真正紧急的情况就不会被拖慢);它的英文版本会在你下次复习或测验到这条时才惰性补上。
 - **失败即放行(Fail-open)** — 任何 LLM 调用失败、超时,或钩子异常,都会让提示词原样通过。这个工具绝不能成为正当工作被卡住的原因。

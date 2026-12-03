@@ -32,8 +32,10 @@ function countLatinLetters(text) {
 // 剥掉围栏代码块 ``` ... ``` 和行内代码 `...`:用户粘贴的日志/代码/本地化字符串
 // 不代表"用户自己在说非英文",不该被算进非英文判定,否则一句纯英文请求
 // 会因为贴了一段中文注释的代码就被整体拦截,陷入无法"翻译"代码的死胡同。
+// 围栏支持 ~~~ 和 4+ 个反引号(用来在围栏里再嵌套 ``` 的写法):反向引用 \1
+// 要求闭合序列与开头同字符同长度,```` 包住的内层 ``` 不会被当成闭合。
 function stripQuoted(text) {
-  return text.replace(/```[\s\S]*?```/g, " ").replace(/`[^`\n]*`/g, " ");
+  return text.replace(/(`{3,}|~{3,})[\s\S]*?\1/g, " ").replace(/`[^`\n]*`/g, " ");
 }
 
 // 判定:非拉丁文字 >= 2 即视为非英文输入(不含引用/代码块里的内容)
@@ -42,14 +44,36 @@ function isNonEnglish(text) {
   return countNonLatin(stripQuoted(text)) >= 2;
 }
 
+// ASCII 紧急词按词边界匹配("asap" 不该命中 "pasapalabra","incident" 不该命中
+// "incidentally");非 ASCII 词(中文等没有空格分词)保持子串包含匹配。
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function hasStopword(text, stopwords) {
   const lower = text.toLowerCase();
-  return stopwords.some((w) => w && lower.includes(w.toLowerCase()));
+  return (stopwords || []).some((w) => {
+    if (!w) return false;
+    const lw = w.toLowerCase();
+    if (/^[\x00-\x7f]+$/.test(lw)) {
+      return new RegExp("(?<![a-z0-9_])" + escapeRegExp(lw) + "(?![a-z0-9_])").test(lower);
+    }
+    return lower.includes(lw);
+  });
+}
+
+// 整句精确匹配(忽略首尾空白和大小写),giveup/cancel 共用
+function matchesWord(text, words) {
+  const t = text.trim().toLowerCase();
+  return (words || []).some((w) => t === w.toLowerCase());
 }
 
 function isGiveup(text, giveupWords) {
-  const t = text.trim().toLowerCase();
-  return giveupWords.some((w) => t === w.toLowerCase());
+  return matchesWord(text, giveupWords);
+}
+
+function isCancel(text, cancelWords) {
+  return matchesWord(text, cancelWords);
 }
 
 // 用 Unicode 脚本区间猜测非英文文本使用的语言,只覆盖"文字系统本身就能
@@ -99,4 +123,4 @@ function detectLanguage(text) {
   return null;
 }
 
-module.exports = { isNonEnglish, countNonLatin, countLatinLetters, hasStopword, isGiveup, detectLanguage };
+module.exports = { isNonEnglish, countNonLatin, countLatinLetters, hasStopword, isGiveup, isCancel, detectLanguage, stripQuoted };

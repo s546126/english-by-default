@@ -10,8 +10,17 @@ if (prompt.includes('"equivalent"')) {
     console.log(JSON.stringify({ equivalent: true, score: 95, hint: "" }));
   }
 } else if (prompt.includes("recall exercise")) {
+  // 学生答案含 BADJSON 时模拟模型输出非 JSON,用来测打分失败不崩
+  if (prompt.includes("BADJSON")) {
+    console.log("sorry, I cannot grade this");
+    process.exit(0);
+  }
   console.log(JSON.stringify({ score: 88, feedback: "good", better: "" }));
 } else if (prompt.includes("Feynman")) {
+  if (prompt.includes("BADJSON")) {
+    console.log("{ this is not valid json }");
+    process.exit(0);
+  }
   console.log(JSON.stringify({ score: 80, gaps: "none", simpler: "say it plainly", question: "why?" }));
 } else if (prompt.startsWith("Translate")) {
   console.log("Please refactor this function to be more readable");

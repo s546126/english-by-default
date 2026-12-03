@@ -35,9 +35,10 @@ You type: "帮我重构这个函数,保持接口不变"
    │                   You: "refactor this function but keep the interface unchanged"
    │                   LLM judge: ✅ score 93 — allowed through, pair logged
    │                   (type giveup at any point to get the English phrasing and continue)
+   │                   (or type cancel / 取消 to drop it; /commands still pass through)
    │
    ├─ warn mode  ──→ ⚠️ Warned, auto-translated to English, and logged
-   ├─ log mode   ──→ Silently translated and logged
+   ├─ log mode   ──→ Logged only (Claude Code hook: no translation at submit time; filled in at review)
    └─ hits a stopword (e.g. "urgent"/"紧急") ──→ ⚡ block skipped, allowed straight through, still logged
 ```
 
@@ -142,6 +143,11 @@ Startet ein lokales, reines Lese-Dashboard (nacktes Node-`http`, ohne Abhängigk
 
 - **Semantische Bewertung** — Im `block`-Modus vergleicht das LLM deine englische Umformulierung inhaltlich mit dem Original, nicht nur sprachlich (Standardschwelle: Score ≥ 70, konfigurierbar über `judgeThreshold` in `config.json`). Bei einer Abweichung gibt es einen Hinweis, nie die vollständige Übersetzung — du musst es selbst herausfinden.
 - **giveup** — Tippe bei jedem Block-/Umformulierungs-Prompt `giveup` ein, um auszusteigen; dir wird die englische Übersetzung angezeigt, sie wird durchgelassen, und das Paar wird trotzdem zur Wiederholung protokolliert.
+- **cancel** — solange ein Prompt blockiert ist, tippe `cancel` (oder `取消`), um ihn zu verwerfen: Es wird nichts übersetzt oder protokolliert, und du kannst direkt eine neue Anfrage schicken. Slash-Befehle (`/help`, `/clear`, ...) und Shell-Befehle mit `!` gehen auch während der Blockade direkt durch, und das noch umzuformulierende Original bleibt erhalten. Eine Umformulierung, die ein Notfallwort enthält, hebt die Blockade auf und wird wie jeder andere Notfallwort-Treffer protokolliert.
+- **warn / log** — im `warn`-Modus wird die maschinelle Übersetzung dem Modell nur als Referenz mitgegeben; maßgeblich bleibt dein ursprünglicher Prompt. Im `log`-Modus wird beim Absenden nichts übersetzt und nichts in die Unterhaltung eingefügt: Das Original wird mit leerer englischer Seite protokolliert, die erst beim nächsten Review oder Quiz dieses Eintrags nachträglich gefüllt wird. Das gilt für den Claude-Code-Hook; der `ebd x`-Wrapper übersetzt nicht-englische Argumente auch im `warn`- / `log`-Modus beim Absenden und übergibt die englische Übersetzung an den umschlossenen Befehl (siehe `docs/ADAPTERS.md`).
+- **Timeout** — jeder LLM-Aufruf bricht standardmäßig nach 20 s ab (`llm.timeoutMs` in `config.json`), danach wird der Prompt durchgelassen (fail-open).
+- **Was geprüft wird** — umzäunte Blöcke (```` ``` ````, `~~~` und Zäune aus 4+ Backticks, die ein verschachteltes ```` ``` ```` umschließen) sowie Inline-Code werden bei der Nicht-Englisch-Erkennung ignoriert. Englische Notfallwörter greifen nur als ganzes Wort (`asap` schlägt bei `pasapalabra` nicht an). `ebd x` reicht existierende Dateien, Flags (`-x`, `--opt=...`) und pfadartige Argumente (`./`, `../`, `/`, `~/`) unverändert durch.
+- **Lokale Sicherheit** — `config.json` wird mit den Rechten `0600` geschrieben; nimm lieber `ebd provider ... --key-env NAME` statt `--key`, damit der Schlüssel selbst nie in der Datei landet. Das Dashboard lehnt jede Anfrage ab, deren `Host`-Header nicht `127.0.0.1` / `localhost` / `[::1]` ist (Schutz vor DNS-Rebinding).
 - **Warteschlange** — Gespeichert unter `~/.english-by-default/queue.jsonl`, ein JSON-Objekt pro Zeile, standardmäßig auf die letzten 1000 Einträge begrenzt (`queueSize` in `config.json`).
 - **Stoppwörter** — Einträge, die durch einen Stoppwort-Treffer durchgelassen werden, werden ohne synchrone Übersetzung protokolliert (damit bei einem echten Notfall nichts ausgebremst wird); die englische Version wird nachträglich ergänzt, sobald du diesen Eintrag das nächste Mal wiederholst oder abfragst.
 - **Fail-open** — Jeder fehlgeschlagene LLM-Aufruf, jedes Timeout oder jede Hook-Exception lässt den Prompt unverändert durch. Dieses Tool darf niemals der Grund sein, warum legitime Arbeit blockiert wird.
