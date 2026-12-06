@@ -175,8 +175,20 @@ function limitParam(url, def) {
   return Number.isFinite(n) && n > 0 ? n : def;
 }
 
+// DNS rebinding 防护:只绑 127.0.0.1 挡不住"恶意网页把自己域名解析到
+// 127.0.0.1 再用浏览器读本地看板"。浏览器会带上攻击者域名作 Host 头,
+// 这里只认本机回环地址的 Host,其余一律 403。
+const ALLOWED_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+function isAllowedHost(host) {
+  return typeof host === "string" && ALLOWED_HOST_RE.test(host);
+}
+
 function startServer(cfg, port) {
   const server = http.createServer((req, res) => {
+    if (!isAllowedHost(req.headers.host)) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: "forbidden host" }));
+    }
     let url;
     try {
       url = new URL(req.url, "http://127.0.0.1");
@@ -216,4 +228,4 @@ function startServer(cfg, port) {
   return server;
 }
 
-module.exports = { startServer, computeStats, frequentWords, nonIdiomatic, recentEntries, tokenize };
+module.exports = { startServer, isAllowedHost, computeStats, frequentWords, nonIdiomatic, recentEntries, tokenize };

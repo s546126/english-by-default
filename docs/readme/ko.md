@@ -17,9 +17,10 @@ You type: "帮我重构这个函数,保持接口不变"
    │                   You: "refactor this function but keep the interface unchanged"
    │                   LLM judge: ✅ score 93 — allowed through, pair logged
    │                   (type giveup at any point to get the English phrasing and continue)
+   │                   (or type cancel / 取消 to drop it; /commands still pass through)
    │
    ├─ warn mode  ──→ ⚠️ Warned, auto-translated to English, and logged
-   ├─ log mode   ──→ Silently translated and logged
+   ├─ log mode   ──→ Logged only (Claude Code hook: no translation at submit time; filled in at review)
    └─ hits a stopword (e.g. "urgent"/"紧急") ──→ ⚡ block skipped, allowed straight through, still logged
 ```
 
@@ -124,6 +125,11 @@ ebd web [port]   # default port 4173
 
 - **의미 판정(Semantic judging)** — `block` 모드에서는 여러분이 다시 쓴 영어 문장을 LLM이 언어가 아니라 의미 기준으로 원문과 비교합니다(기본 임계값: 점수 ≥ 70, `config.json`의 `judgeThreshold`로 조정 가능). 의미가 맞지 않으면 힌트만 받을 뿐 전체 번역은 절대 제공되지 않으므로, 결국 스스로 답을 찾아내야 합니다.
 - **giveup** — 차단/재작성 프롬프트에서 언제든 `giveup`을 입력하면 중단할 수 있습니다. 이 경우 영어 번역이 표시되고 그대로 통과되며, 해당 쌍은 여전히 복습용으로 기록됩니다.
+- **cancel** — 프롬프트가 차단된 상태에서 `cancel`(또는 `取消`)을 입력하면 해당 메시지를 버립니다. 번역도 기록도 하지 않으므로 바로 새 요청을 보낼 수 있습니다. 차단 중에도 슬래시 명령(`/help`, `/clear` 등)과 `!`로 시작하는 셸 명령은 그대로 통과하며, 재작성 대기 중인 원문은 유지됩니다. 재작성에 긴급 단어가 들어 있으면 차단이 풀리고 일반 긴급 단어와 똑같이 기록됩니다.
+- **warn / log** — `warn` 모드에서 기계 번역은 참고용으로만 모델에 전달되며, 원문이 기준입니다. `log` 모드에서는 제출 시점에 번역하지 않고 대화에 아무것도 주입하지 않습니다. 원문은 영어 칸이 빈 채로 기록되고, 다음에 복습하거나 퀴즈를 볼 때 지연 번역으로 채워집니다. 이는 Claude Code 훅의 동작입니다. `ebd x` 래퍼는 `warn` / `log` 모드에서도 제출 시 비영어 인자를 번역하고, 영어 번역을 감싼 명령에 인자로 전달합니다(`docs/ADAPTERS.md` 참고).
+- **타임아웃** — 각 LLM 호출은 기본 20초 후 타임아웃되며(`config.json`의 `llm.timeoutMs`), 그 경우 프롬프트는 그대로 통과됩니다(fail-open).
+- **검사 대상** — 펜스 블록(```` ``` ````, `~~~`, 안쪽에 ```` ``` ````를 감싸는 4개 이상의 백틱 펜스)과 인라인 코드는 비영어 판정에서 제외됩니다. 영어 긴급 단어는 단어 단위로만 일치합니다(`asap`은 `pasapalabra`에 반응하지 않음). `ebd x`는 이미 존재하는 파일, 플래그(`-x`, `--opt=...`), 경로 형태의 인자(`./`, `../`, `/`, `~/`로 시작)를 그대로 넘깁니다.
+- **로컬 보안** — `config.json`은 `0600` 권한으로 저장됩니다. 키 자체가 파일에 남지 않도록 `--key`보다 `ebd provider ... --key-env 변수명`을 권장합니다. 대시보드는 `Host` 헤더가 `127.0.0.1` / `localhost` / `[::1]`이 아닌 요청을 거부합니다(DNS 리바인딩 방어).
 - **큐(Queue)** — `~/.english-by-default/queue.jsonl`에 저장되며, 한 줄에 JSON 객체 하나씩, 기본적으로 가장 최근 1000개 항목까지만 보관합니다(`config.json`의 `queueSize`).
 - **불용어(Stopwords)** — 불용어 매칭으로 통과된 항목은 동기적인 번역 없이 기록됩니다(진짜 긴급 상황을 지연시키지 않기 위해서입니다). 영어 버전은 나중에 해당 항목을 복습하거나 퀴즈로 풀 때 지연 처리(lazily)로 채워집니다.
 - **Fail-open** — LLM 호출 실패, 타임아웃, 훅 예외 등 어떤 경우든 프롬프트는 수정 없이 그대로 통과됩니다. 이 도구가 정당한 작업을 가로막는 원인이 되어서는 절대 안 됩니다.
