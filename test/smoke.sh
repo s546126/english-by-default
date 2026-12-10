@@ -117,5 +117,6 @@ echo "$out" | grep -q '准确性 93 · 地道性 81' || fail "放行消息应显
 [ -f "$EBD_HOME/turns.jsonl" ] || fail "turns.jsonl 应存在"
 grep -q '"via":"systemone"' "$EBD_HOME/turns.jsonl" || fail "turns.jsonl 应记录 systemone 那轮: $(cat "$EBD_HOME/turns.jsonl")"
 grep -q '"passed":false' "$EBD_HOME/turns.jsonl" || fail "turns.jsonl 应记录没通过的轮次"
+grep -q '"sessionId":"s6"' "$EBD_HOME/turns.jsonl" || fail "turns.jsonl 应带 session id,侧边栏按它过滤"
 
 echo "ALL SMOKE TESTS PASSED"

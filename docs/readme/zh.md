@@ -64,13 +64,16 @@ You type: "帮我重构这个函数,保持接口不变"
 
 就这么简单——`UserPromptSubmit` 钩子会自动接好,并以 `block` 模式(默认模式)开始对你的提示词进行拦截。
 
-**侧边栏(可选)**:每一轮重写在聊天旁边显示成一张卡片 —— 准确性和地道性两个分数、没过线时的提示、更地道的说法,顶部是均分和通过率。它是一个单独的 mod(需要支持 mods / function hooks 的 Claude Code 版本),读的是 `~/.english-by-default/turns.jsonl`:
+**侧边栏(可选,做法同 [termwise](https://github.com/nwverse/termwise))**:一个单独的 mod(需要支持 mods / function hooks 的 Claude Code 版本),读 `~/.english-by-default/turns.jsonl`,只显示本会话的轮次:
+
+- **侧边 pane「英文重写」**:每一轮的准确性和地道性两个分数、原文、你的英文、没过线时的提示、更地道的说法,顶部是均分和通过率。
+- **提示栏上方一行**:还没改对时显示最新一轮的提示,改对了但不够地道时显示更地道的说法;`x` 隐藏。
 
 ```
 /plugin install ebd-sidebar@english-by-default
 ```
 
-会话开始时自动打开,关了以后用 `/ebd-sidebar` 再打开。
+命令:`/ebd-sidebar`(打开 pane)、`/ebd-sidebar close`、`/ebd-sidebar band`(切换提示栏上方那一行)、`/ebd-sidebar clear`。在 `/config` 里可以关掉启动时自动打开(`autoOpenPane`),或改数据目录(`dataDir`)。
 
 ### 手动安装 / 独立 CLI
 

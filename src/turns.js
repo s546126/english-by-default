@@ -25,7 +25,7 @@ function num(x) {
   return typeof x === "number" && Number.isFinite(x) ? x : null;
 }
 
-// turn: { original, text, passed, accuracy, naturalScore, hint, naturalHint, via, stage2, source }
+// turn: { sessionId, original, text, passed, accuracy, naturalScore, hint, naturalHint, via, stage2, source }
 function appendTurn(turn) {
   try {
     ensureHome();
@@ -33,6 +33,7 @@ function appendTurn(turn) {
     const row = {
       ts: Date.now(),
       source: turn.source || null,
+      sessionId: turn.sessionId || null,
       original: String(turn.original || "").slice(0, 500),
       text: String(turn.text || "").slice(0, 500),
       passed: !!turn.passed,

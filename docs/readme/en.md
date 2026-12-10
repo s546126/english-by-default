@@ -44,13 +44,16 @@ The repository ships as a native Claude Code plugin (`.claude-plugin/marketplace
 
 That's it — the `UserPromptSubmit` hook is wired up automatically and starts gating your prompts in `block` mode (the default).
 
-**Sidebar (optional)**: shows every rewrite round as a card beside the chat — accuracy and naturalness scores, the hint when it failed, and a more natural phrasing — with the averages and pass rate on top. It is a separate mod (needs a Claude Code version with mods / function hooks) that reads `~/.english-by-default/turns.jsonl`:
+**Sidebar (optional, built like [termwise](https://github.com/nwverse/termwise))**: a separate mod (needs a Claude Code version with mods / function hooks) that reads `~/.english-by-default/turns.jsonl` and shows this session's rounds only:
+
+- **Side pane**: each round's accuracy and naturalness scores, the original, your English, the hint when it failed and a more natural phrasing, with the averages and pass rate on top.
+- **Row above the prompt**: the latest round's hint while you are still rewriting, or the more natural phrasing once it passed; `x` hides it.
 
 ```
 /plugin install ebd-sidebar@english-by-default
 ```
 
-It opens when a session starts; reopen it with `/ebd-sidebar`.
+Commands: `/ebd-sidebar` (open the pane), `/ebd-sidebar close`, `/ebd-sidebar band` (toggle the row above the prompt), `/ebd-sidebar clear`. In `/config` you can turn off opening on start (`autoOpenPane`) or point it at another data folder (`dataDir`).
 
 ### Manual / standalone CLI
 
