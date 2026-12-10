@@ -79,7 +79,7 @@ function systemoneVerdict(cfg, original, attempt) {
 // 需要的部分 —— 准确性没过 → "缺了什么"的提示;地道性没过 → 更地道的说法。
 function refine(cfg, original, attempt, need) {
   const asks = [];
-  if (need.hint) asks.push('"hint": "a short hint, in the language of A, about what is missing or wrong in B — do NOT give the full translation"');
+  if (need.hint) asks.push('"hint": "a short hint, in the language of A, about what is missing or wrong, written to the student in the language of A (call B \"你的重写\" in Chinese, or the same phrase in the language of A; never write the letters A or B) — do NOT give the full translation"');
   if (need.natural) asks.push('"naturalHint": "a more natural, idiomatic English phrasing of B that keeps its meaning"');
   if (asks.length === 0) return {};
   const prompt =

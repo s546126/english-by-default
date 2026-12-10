@@ -147,7 +147,7 @@ function judgeEquivalence(cfg, original, attempt) {
     "Also judge whether B reads as natural, idiomatic English a native speaker would actually write " +
     "(as opposed to awkward, overly literal, or non-native-sounding phrasing).\n" +
     'Reply with ONLY a JSON object: {"equivalent": true|false, "score": 0-100 (how accurately B keeps the meaning of A), ' +
-    '"hint": "if not equivalent, a short hint (in the language of A) about what is missing or wrong — do NOT give the full translation", ' +
+    '"hint": "if not equivalent, a short hint (in the language of A) about what is missing or wrong, written to the student in the language of A (call B \"你的重写\" in Chinese, or the same phrase in the language of A; never write the letters A or B) — do NOT give the full translation", ' +
     '"natural": true|false, "naturalScore": 0-100 (how natural and idiomatic B is as English, independent of meaning), ' +
     '"naturalHint": "if natural=false, a more natural/idiomatic way to phrase B, else empty string"}';
   return extractJSON(callLLM(cfg, prompt));
