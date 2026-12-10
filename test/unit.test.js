@@ -1035,3 +1035,91 @@ test("gate 端到端: 判定走 models.judge 绑定的网关,翻译仍走 defaul
   assert.equal(r.action, "allow");
   assert.equal(lastGatewayCall().model, "gemini-2.5-flash");
 });
+
+// ---- agent 类提供方:ACP(Antigravity 的 agy acp 等)和 Cursor Agent SDK ----
+function agentCfg(models) {
+  return {
+    judgeThreshold: 70,
+    llm: { provider: "cli", command: ["node", path.join(__dirname, "fake-llm.js")], timeoutMs: 10000 },
+    judge: { provider: "llm", naturalThreshold: 70 },
+    providers: {
+      ag: { api: "acp", command: [process.execPath, path.join(__dirname, "fake-acp-agent.js")] },
+      cur: { api: "cursor-sdk", apiKeyEnv: "EBD_TEST_CURSOR_KEY", sdkPath: path.join(__dirname, "fixtures", "fake-cursor-sdk"), defaultModel: "composer-2" }
+    },
+    models: models || {}
+  };
+}
+
+test("acp: 走 initialize → session/new → set_model → prompt,拼出回复;权限请求一律取消;临时 cwd 用完删掉", () => {
+  const log = path.join(TMP_HOME, "acp-log.json");
+  process.env.FAKE_ACP_LOG = log;
+  const cfg = agentCfg();
+  const text = providers.callConnection("ag", cfg.providers.ag, "gemini-3-pro", "Translate this: 你好", 10000);
+  assert.equal(text, "Please refactor this function to be more readable");
+  const seen = JSON.parse(fs.readFileSync(log, "utf8"));
+  assert.equal(seen.model, "gemini-3-pro");
+  assert.deepEqual(seen.permission, { outcome: "cancelled" });
+  assert.equal(seen.cwdExisted, true);
+  assert.equal(fs.existsSync(seen.cwd), false, "临时 cwd 应该被删掉");
+  // 不指定模型时用 agent 自己的当前模型
+  providers.callConnection("ag", cfg.providers.ag, null, "Translate this: 你好", 10000);
+  assert.equal(JSON.parse(fs.readFileSync(log, "utf8")).model, "gemini-3-flash");
+  delete process.env.FAKE_ACP_LOG;
+});
+
+test("acp: 列模型;显式模型设不上就报错;没登录给出登录提示;命令不存在报清楚", () => {
+  const cfg = agentCfg();
+  assert.deepEqual(providers.listModels("ag", cfg.providers.ag, 10000), ["gemini-3-flash", "gemini-3-pro"]);
+  assert.throws(() => providers.callConnection("ag", cfg.providers.ag, "nope", "hi", 10000), /session\/set_model: unknown model nope/);
+  process.env.FAKE_ACP_NEEDS_AUTH = "1";
+  try {
+    assert.throws(() => providers.callConnection("ag", cfg.providers.ag, null, "hi", 10000), /Authentication required; sign in first \(Google sign-in\)/);
+  } finally {
+    delete process.env.FAKE_ACP_NEEDS_AUTH;
+  }
+  assert.throws(() => providers.callConnection("x", { api: "acp", command: ["/nonexistent/agy", "acp"] }, null, "hi", 10000), /cannot start \/nonexistent\/agy/);
+});
+
+test("cursor-sdk: Agent.prompt 只给文字(tools: [])、空文件树、不读项目规则;key 走环境变量;状态目录用完删掉", () => {
+  const log = path.join(TMP_HOME, "cursor-log.json");
+  process.env.FAKE_CURSOR_LOG = log;
+  process.env.EBD_TEST_CURSOR_KEY = "ck-test";
+  const cfg = agentCfg();
+  assert.equal(providers.callConnection("cur", cfg.providers.cur, "composer-2", "Translate this: 你好", 10000), "Please refactor this function to be more readable");
+  const seen = JSON.parse(fs.readFileSync(log, "utf8"));
+  assert.deepEqual(seen.model, { id: "composer-2" });
+  assert.deepEqual(seen.tools, []);
+  assert.equal(seen.emptyFs, true);
+  assert.deepEqual(seen.settingSources, []);
+  assert.equal(seen.stateDirExisted, true);
+  assert.equal(fs.existsSync(seen.stateDir), false, "状态目录应该被删掉");
+  assert.deepEqual(providers.listModels("cur", cfg.providers.cur, 10000), ["composer-2", "gpt-5"]);
+  assert.throws(() => providers.callConnection("cur", cfg.providers.cur, "broken", "hi", 10000), /cursor run error: model failed/);
+  assert.throws(() => providers.callConnection("cur", cfg.providers.cur, null, "hi", 10000), /a model is required/);
+  process.env.EBD_TEST_CURSOR_KEY = "wrong";
+  assert.throws(() => providers.callConnection("cur", cfg.providers.cur, "composer-2", "hi", 10000), /401 unauthorized/);
+  assert.throws(() => providers.callConnection("cur", { ...cfg.providers.cur, sdkPath: "/nonexistent" }, "composer-2", "hi", 10000), /cursor-sdk: /);
+  delete process.env.FAKE_CURSOR_LOG;
+});
+
+test("agent 提供方端到端: 判定走 Cursor,翻译走 Antigravity;预设可直接加;超时有上限", () => {
+  process.env.EBD_TEST_CURSOR_KEY = "ck-test";
+  const { decide } = require("../src/gate");
+  const cfg = {
+    ...agentCfg({ judge: { provider: "cur", model: "composer-2" }, translate: { provider: "ag" } }),
+    mode: "block", stopwords: [], giveupWords: ["giveup"], cancelWords: ["cancel"], queueSize: 100
+  };
+  decide(cfg, "agent-1", "帮我重构这个函数", "test");
+  const r = decide(cfg, "agent-1", "please refactor this function", "test");
+  assert.equal(r.action, "allow");
+  assert.match(r.systemMessage, /准确性 95/);
+  assert.equal(llm.translate(cfg, "帮我重构这个函数"), "Please refactor this function to be more readable");
+
+  const c = { llm: { timeoutMs: 5000 }, providers: {}, models: {} };
+  providerCli.cmdProvider(c, ["add", "agy", "--preset", "antigravity", "--timeout-ms", "45000"]);
+  assert.deepEqual(c.providers.agy, { api: "acp", command: ["agy", "acp"], timeoutMs: 45000 });
+  providerCli.cmdProvider(c, ["add", "cursor", "--preset", "cursor", "--model", "composer-2"]);
+  assert.deepEqual(c.providers.cursor, { api: "cursor-sdk", apiKeyEnv: "CURSOR_API_KEY", defaultModel: "composer-2" });
+  assert.throws(() => providerCli.cmdProvider(c, ["add", "bad", "--api", "acp"]), /--command is required for --api acp/);
+  assert.throws(() => providerCli.cmdProvider(c, ["add", "bad", "--preset", "antigravity", "--timeout-ms", "abc"]), /positive integer/);
+});

@@ -33,7 +33,7 @@ function parseFlags(args) {
 }
 
 function keyText(conn) {
-  if (conn.api === "cli") return null;
+  if (conn.api === "cli" || conn.api === "acp") return null;
   if (conn.apiKeyEnv) return `环境变量 ${conn.apiKeyEnv}${process.env[conn.apiKeyEnv] ? "" : "(当前未设置)"}`;
   if (conn.apiKey) return `明文 ${maskKey(conn.apiKey)}`;
   return "无";
@@ -41,10 +41,12 @@ function keyText(conn) {
 
 function describeConn(name, conn) {
   const lines = [`  ${name}  [${conn.api}]`];
-  if (conn.api === "cli") lines.push(`      command: ${(conn.command || []).join(" ")}${conn.modelFlag ? `  (模型参数 ${conn.modelFlag})` : ""}`);
+  if (conn.api === "cli" || conn.api === "acp") lines.push(`      command: ${(conn.command || []).join(" ")}${conn.modelFlag ? `  (模型参数 ${conn.modelFlag})` : ""}`);
+  else if (conn.api === "cursor-sdk") lines.push(`      key: ${keyText(conn)}`, ...(conn.sdkPath ? [`      sdkPath: ${conn.sdkPath}`] : []));
   else lines.push(`      baseUrl: ${conn.baseUrl}`, `      key: ${keyText(conn)}`);
   if (conn.headers && Object.keys(conn.headers).length) lines.push(`      headers: ${Object.keys(conn.headers).join(", ")}(值已隐藏)`);
   if (conn.defaultModel) lines.push(`      默认模型: ${conn.defaultModel}`);
+  if (conn.timeoutMs) lines.push(`      超时: ${conn.timeoutMs}ms(上限 ${require("./config").MAX_LLM_TIMEOUT_MS}ms)`);
   if (Array.isArray(conn.models) && conn.models.length) lines.push(`      已知模型: ${conn.models.slice(0, 8).join(", ")}${conn.models.length > 8 ? ` … 共 ${conn.models.length} 个` : ""}`);
   return lines;
 }
@@ -73,8 +75,12 @@ function boundTo(cfg, name) {
 }
 
 // 返回 { lines, changed }
+function timeoutFor(cfg, conn) {
+  const own = Number(conn && conn.timeoutMs);
+  return Number.isFinite(own) && own > 0 ? Math.min(own, require("./config").MAX_LLM_TIMEOUT_MS) : cfg.llm.timeoutMs;
+}
+
 function cmdProvider(cfg, args, opts = {}) {
-  const timeoutMs = cfg.llm.timeoutMs;
   const [sub, ...rest] = args;
   cfg.providers = cfg.providers || {};
   cfg.models = cfg.models || {};
@@ -102,7 +108,7 @@ function cmdProvider(cfg, args, opts = {}) {
     const f = parseFlags(rest);
     const name = f._[0];
     if (LEGACY.includes(name)) throw new Error(`${name} 是旧版 llm 配置的保留名(ebd provider ${name} 仍按旧写法改 llm),新提供方请换个名字,比如 ${name}-api`);
-    if (!name || !/^[A-Za-z0-9_.-]{1,40}$/.test(name)) throw new Error("用法: ebd provider add <名字> [--preset P] [--api cli|chat|responses|messages] [--base-url URL] [--key-env NAME | --key K] [--header 'Name: value'] [--model M] [--command 'claude -p'] [--model-flag --model]");
+    if (!name || !/^[A-Za-z0-9_.-]{1,40}$/.test(name)) throw new Error("用法: ebd provider add <名字> [--preset P] [--api cli|chat|responses|messages|acp|cursor-sdk] [--sdk-path DIR] [--base-url URL] [--key-env NAME | --key K] [--header 'Name: value'] [--model M] [--command 'claude -p'] [--model-flag --model]");
     const preset = f.preset || (P.PRESETS[name] && !f.api ? name : undefined); // 名字就是预设名时直接套用
     const conn = P.buildConnection({
       preset,
@@ -113,6 +119,8 @@ function cmdProvider(cfg, args, opts = {}) {
       defaultModel: f.model,
       modelFlag: f["model-flag"],
       auth: f.auth,
+      sdkPath: f["sdk-path"],
+      timeoutMs: f["timeout-ms"],
       command: f.command ? f.command.split(/\s+/).filter(Boolean) : undefined,
       headers: f.headers
     });
@@ -126,7 +134,7 @@ function cmdProvider(cfg, args, opts = {}) {
       cfg.models.default = { provider: name, model: conn.defaultModel || null };
       lines.push(`已设为默认(models.default)。其余用途都跟随它,单独改用: ebd model <用途> <提供方> [模型]`);
     }
-    if (conn.api !== "cli" && !conn.defaultModel) lines.push(`还没有默认模型:ebd provider models ${name} 看有哪些,再 ebd model default ${name} <模型>`);
+    if (!["cli", "acp"].includes(conn.api) && !conn.defaultModel) lines.push(`还没有默认模型:ebd provider models ${name} 看有哪些,再 ebd model default ${name} <模型>`);
     return { lines, changed: true };
   }
 
@@ -146,7 +154,7 @@ function cmdProvider(cfg, args, opts = {}) {
     const name = f._[0];
     const conn = cfg.providers[name];
     if (!conn) throw new Error(`没有提供方 ${name}`);
-    const ids = P.listModels(name, conn, timeoutMs);
+    const ids = P.listModels(name, conn, timeoutFor(cfg, conn));
     const lines = [`${name} 有 ${ids.length} 个模型:`, ...ids.map(id => "  " + id)];
     if (f.save) {
       conn.models = ids;
@@ -166,7 +174,7 @@ function cmdProvider(cfg, args, opts = {}) {
     const model = f.model || conn.defaultModel || (bound && bound.model) || (Array.isArray(conn.models) && conn.models[0]) || null;
     const now = opts.now || Date.now;
     const t0 = now();
-    const reply = P.callConnection(name, conn, model, "Reply with exactly the word: ok", timeoutMs);
+    const reply = P.callConnection(name, conn, model, "Reply with exactly the word: ok", timeoutFor(cfg, conn));
     return { lines: [`✅ ${name}${model ? " / " + model : ""} 可用,${now() - t0}ms,回复: ${reply.slice(0, 80)}`] };
   }
 
@@ -192,7 +200,7 @@ function cmdModel(cfg, args) {
   if (model && Array.isArray(conn.models) && conn.models.length && !conn.models.includes(model)) {
     lines.push(`注意:${model} 不在 ${provider} 已知的模型列表里(ebd provider models ${provider} 刷新),仍按你输入的使用。`);
   }
-  if (!model && !conn.defaultModel && conn.api !== "cli") lines.push(`⚠️ ${provider} 没有默认模型,调用会失败;请给出模型名。`);
+  if (!model && !conn.defaultModel && !["cli", "acp"].includes(conn.api)) lines.push(`⚠️ ${provider} 没有默认模型,调用会失败;请给出模型名。`);
   return { lines, changed: true };
 }
 
