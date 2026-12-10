@@ -24,6 +24,21 @@ const DEFAULTS = {
     // 单次 LLM 调用的超时:hook 是同步阻塞用户输入的,宁可超时 fail-open 放行,
     // 也不能让用户每条消息干等一分半。实际生效值见 effectiveTimeoutMs()(上限 MAX_LLM_TIMEOUT_MS)。
     timeoutMs: 20000
+  },
+  // 语义判定(英文重写 vs 原文)的后端。llm = 走上面的 llm 配置(默认);
+  // systemone = TypeSafe /v1/systemone 协议的决策模型:Jev 云端,或本机 Ollaya
+  // (baseUrl 改成 http://localhost:11435、model 改成 laya / kev / decider 等)。
+  judge: {
+    provider: "llm",
+    baseUrl: null,     // 留空 = https://api.typesafe.ai
+    model: null,       // 留空 = jev-latest
+    apiKey: null,
+    apiKeyEnv: null,   // 留空时回退读 TYPESAFE_API_KEY
+    threshold: 0.5,    // equivalent 概率 >= 这个值才算语义一致
+    hintFromLLM: true, // 第二阶段:判不一致时调 llm 生成"缺了什么"的提示(决策模型不生成文字)
+    naturalFromLLM: true, // 第二阶段:地道性没过线时调 llm 给更地道的说法
+    naturalThreshold: 70, // 地道性分数 >= 这个值算地道,不再给改写建议
+    timeoutMs: 3000    // 超时/出错就回退到 llm 判定
   }
 };
 
@@ -32,6 +47,7 @@ const DEFAULTS = {
 // 一个 LLM 调用(translate 或 judgeEquivalence),所以单次 LLM 超时必须
 // 明显小于它:否则 hook 先被 Claude Code 杀掉,代码自己的 fail-open 分支
 // (clearPending/enqueue)跑不到,旧 pending 会留在磁盘上拦下一条无关 prompt。
+// 开了 systemone 判官时,最坏是 judge.timeoutMs(3s)+ 一次 LLM,仍在预算内。
 const HOOK_TIMEOUT_SEC = 60;
 // 留 10s 余量给 node 启动、文件锁和读写队列。
 const MAX_LLM_TIMEOUT_MS = HOOK_TIMEOUT_SEC * 1000 - 10000;
@@ -113,6 +129,7 @@ function loadConfig() {
   const merged = { ...DEFAULTS, ...cfg };
   merged.llm = { ...DEFAULTS.llm, ...(cfg.llm || {}) };
   merged.llm.timeoutMs = effectiveTimeoutMs(merged.llm.timeoutMs);
+  merged.judge = { ...DEFAULTS.judge, ...(cfg.judge || {}) };
   return merged;
 }
 

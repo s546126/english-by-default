@@ -64,6 +64,17 @@ You type: "帮我重构这个函数,保持接口不变"
 
 就这么简单——`UserPromptSubmit` 钩子会自动接好,并以 `block` 模式(默认模式)开始对你的提示词进行拦截。
 
+**侧边栏(可选,做法同 [termwise](https://github.com/nwverse/termwise))**:一个单独的 mod(需要支持 mods / function hooks 的 Claude Code 版本),读 `~/.english-by-default/turns.jsonl`,只显示本会话的轮次:
+
+- **侧边 pane「英文重写」**:每一轮的准确性和地道性两个分数、原文、你的英文、没过线时的提示、更地道的说法,顶部是均分和通过率。
+- **提示栏上方一行**:还没改对时显示最新一轮的提示,改对了但不够地道时显示更地道的说法;`x` 隐藏。
+
+```
+/plugin install ebd-sidebar@english-by-default
+```
+
+命令:`/ebd-sidebar`(打开 pane)、`/ebd-sidebar close`、`/ebd-sidebar band`(切换提示栏上方那一行)、`/ebd-sidebar clear`。在 `/config` 里可以关掉启动时自动打开(`autoOpenPane`),或改数据目录(`dataDir`)。
+
 ### 手动安装 / 独立 CLI
 
 如果你想直接使用 `ebd` 命令——`ebd x`、`ebd gate`、`ebd quiz`、`ebd review`、`ebd feynman`、`ebd web` 等等——这些命令完全可以脱离 Claude Code 独立运行,但前面的插件安装方式并不会把 `ebd` 这个可执行文件放进你的 `PATH`,所以这种情况下你仍然需要走这条路径。
@@ -80,6 +91,22 @@ ebd install claude-code    # writes a UserPromptSubmit hook into ~/.claude/setti
 ### LLM 后端
 
 翻译和评判默认使用本地的 `claude -p --model haiku` CLI。你可以把 `~/.english-by-default/config.json` 里的 `llm.command` 指向任何 CLI,只要它的最后一个参数是提示词、标准输出是回答即可(比如 `codex exec`)。
+
+### 判官后端(可选:决策模型)
+
+"英文重写和原文意思是否一致"这一步,可以换成决策模型来判。决策模型一次前向计算直接给出概率,不生成文字,所以本机几毫秒、云端几百毫秒就能出结果。任何兼容 TypeSafe `/v1/systemone` 协议的服务都能用:
+
+```bash
+ebd judge                                                          # 查看当前判官(默认 llm)
+ebd judge systemone --base-url http://localhost:11435 --model laya # 本机 Ollaya(数据不出本机)
+ebd judge systemone --key-env TYPESAFE_API_KEY                     # Jev 云端(原文和你的重写会发给 TypeSafe)
+ebd judge llm                                                      # 改回默认
+```
+
+- 概率不低于 `judge.threshold`(默认 `0.5`,用 `--threshold` 改)才算一致。
+- **两阶段**:第一阶段决策模型只打分(准确性 + 地道性);第二阶段只在分数没过线时才调一次 LLM 写文字 —— 准确性不够写"缺了什么"的提示(`judge.hintFromLLM`),地道性低于 `judge.naturalThreshold`(默认 70)写更地道的说法(`judge.naturalFromLLM`),两项都没过线时合成一次调用。两项都过线就不调 LLM。
+- 出错、没配 key 或超时(`judge.timeoutMs`,默认 3000)都会自动退回 LLM 判定,开了也不会比原来更容易卡住。
+- 不同模型、不同语言的准确率差别很大,换之前先测:`ebd eval --judge llm,systemone` 会跑 `test/eval/cases.json` 里 60 条多语言标注用例,报告准确率、误放行、误拦截和 P50/P95 延迟。加 `--model kev` 等可以不改配置直接对比本机其他模型,`--lang zh` 只测一种语言。
 
 ## 使用方法
 
@@ -142,6 +169,7 @@ ebd web [port]   # default port 4173
 ## 详情
 
 - **语义评判** — 在 `block` 模式下,你的英语重写版本会由 LLM 与原文比对语义,而不只是比对语言本身(默认阈值:得分 ≥ 70,可通过 `config.json` 中的 `judgeThreshold` 配置)。语义不匹配只会得到提示,永远不会拿到完整译文,所以你必须自己把它想明白。
+- **每一轮两个分数** — 每次英文重写都会打两个 0–100 的分:**准确性**(原文的意思保留得多完整,决定放行还是拦截)和**地道性**(像不像母语者写的,只提示、不拦截)。每一轮都会显示,比如 `准确性 95 · 地道性 55`。意思对了但不够地道时,还会给出更地道的说法。每一轮的英文和分数都随条目保存(`rounds`),`ebd stats` 和仪表盘会显示两个分数的平均值。
 - **giveup(放弃)** — 在任何拦截/重写提示中输入 `giveup` 即可退出;你会看到英语译文并被直接放行,这一对原文/英文依然会被记录下来供复习。
 - **cancel(取消)** — 消息被拦截时输入 `cancel` 或 `取消`,就会丢弃这条消息:不翻译、不入队,你可以直接发新请求。拦截期间斜杠命令(`/help`、`/clear` ……)和 `!` 开头的 shell 命令照常直通,待重写的原文保留。重写里带紧急词时会解除拦截,并像普通紧急词一样记录。
 - **warn / log** — `warn` 模式下机器译文只作为参考交给模型,你的原文才是准的。`log` 模式提交时不翻译、也不往对话里注入任何内容:原文入队、英文留空,下次复习或测验到这条时再惰性补上。 以上是 Claude Code hook 的行为;`ebd x` 包装器在 `warn` / `log` 模式下仍会在提交时翻译非英文参数,并把英文译文作为参数传给被包装的命令(见 `docs/ADAPTERS.md`)。

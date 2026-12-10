@@ -1,7 +1,7 @@
 // 本地仪表盘:纯 Node 内置 http 模块,零依赖。展示高频词/短语 + 最近不地道表达。
 // 只绑定 127.0.0.1 —— 这是个人本地看板,没有鉴权,绝不能对外暴露。
 const http = require("http");
-const { loadQueue, dueEntries } = require("./queue");
+const { loadQueue, dueEntries, averageOf } = require("./queue");
 const { countNonLatin, countLatinLetters } = require("./detect");
 
 function computeStats() {
@@ -13,7 +13,12 @@ function computeStats() {
     : null;
   const modeBreakdown = {};
   for (const e of entries) modeBreakdown[e.mode] = (modeBreakdown[e.mode] || 0) + 1;
-  return { total: entries.length, avgLastScore, dueForReview: due.length, modeBreakdown };
+  return {
+    total: entries.length, avgLastScore, dueForReview: due.length, modeBreakdown,
+    // 自己写的英文重写的两个分数(机器翻译的条目没有分数,不计入)
+    avgAccuracy: averageOf(entries, "accuracy"),
+    avgNatural: averageOf(entries, "naturalScore")
+  };
 }
 
 // 分词:拉丁字母为主的原文按空白切分、去标点、小写;CJK 为主的原文没有天然
@@ -131,7 +136,9 @@ async function renderStats() {
   const modes = Object.entries(s.modeBreakdown || {}).map(([k, v]) => k + ":" + v).join(" ") || "-";
   document.getElementById("cards").innerHTML = [
     ["总条数", s.total],
-    ["平均得分", s.avgLastScore == null ? "-" : s.avgLastScore],
+    ["准确性均分", s.avgAccuracy == null ? "-" : s.avgAccuracy],
+    ["地道性均分", s.avgNatural == null ? "-" : s.avgNatural],
+    ["复习均分", s.avgLastScore == null ? "-" : s.avgLastScore],
     ["待复习", s.dueForReview],
     ["模式分布", modes]
   ].map(([label, num]) => '<div class="card"><div class="num">' + esc(num) + '</div><div class="label">' + esc(label) + '</div></div>').join("");

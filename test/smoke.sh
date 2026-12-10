@@ -28,6 +28,11 @@ echo "$out" | grep -q '"decision":"block"' || fail "语义不一致应继续阻�
 out=$(hook '{"session_id":"s1","prompt":"please refactor this function"}')
 echo "$out" | grep -q '"decision":"block"' && fail "语义一致应放行: $out"
 grep -q '"mode":"rewrite"' "$EBD_HOME/queue.jsonl" || fail "重写成功应入队"
+grep '"mode":"rewrite"' "$EBD_HOME/queue.jsonl" | grep -q '"natural":false' || fail "重写入队应带上判定一并返回的地道度"
+grep '"mode":"rewrite"' "$EBD_HOME/queue.jsonl" | grep -q '"accuracy":95,"naturalScore":55' || fail "重写入队应带上准确性/地道性两个分数"
+grep '"mode":"rewrite"' "$EBD_HOME/queue.jsonl" | grep -q '"rounds":\[{"text":"FAILWORD' || fail "重写入队应带上每一轮的记录(含失败的那轮)"
+echo "$out" | grep -q '准确性 95 · 地道性 55' || fail "放行消息应显示两个分数: $out"
+echo "$out" | grep -q '更地道的说法: Please refactor this function.' || fail "不够地道时应给出更地道的说法: $out"
 
 # 4. giveup 流程:阻断后放弃 → 给英文并放行
 hook '{"session_id":"s2","prompt":"帮我写一个排序算法"}' > /dev/null
@@ -88,5 +93,30 @@ out=$(node "$ROOT/bin/ebd.js" provider openai --key sk-test-123456789)
 echo "$out" | grep -q -- '--key-env' || fail "--key 应提示改用 --key-env: $out"
 perm=$(node -e 'console.log((require("fs").statSync(process.argv[1]).mode & 0o777).toString(8))' "$EBD_HOME/config.json")
 [ "$perm" = "600" ] || fail "config.json 权限应为 600,实际 $perm"
+
+# 8. systemone 判官(本地桩服务):阻断 → FAILWORD 继续拦且带 llm 提示 → 正常重写放行
+node "$ROOT/test/fake-systemone.js" > "$EBD_HOME/fake-systemone.out" &
+fake_pid=$!
+trap 'kill $fake_pid 2>/dev/null; rm -rf "$EBD_HOME"' EXIT
+for _ in $(seq 50); do grep -q READY "$EBD_HOME/fake-systemone.out" 2>/dev/null && break; sleep 0.1; done
+port=$(sed -n 's/READY //p' "$EBD_HOME/fake-systemone.out")
+[ -n "$port" ] || fail "fake-systemone 没有启动"
+cat > "$EBD_HOME/config.json" <<EOF
+{ "mode": "block", "llm": { "command": ["node", "$ROOT/test/fake-llm.js"] },
+  "judge": { "provider": "systemone", "baseUrl": "http://127.0.0.1:$port", "model": "laya", "apiKey": "local" } }
+EOF
+hook '{"session_id":"s6","prompt":"帮我重构这个函数并补上测试"}' > /dev/null
+out=$(hook '{"session_id":"s6","prompt":"FAILWORD refactor it"}')
+echo "$out" | grep -q '"decision":"block"' || fail "systemone 判不一致应继续阻断: $out"
+echo "$out" | grep -q '漏了测试的要求' || fail "systemone 判不一致应带 llm 生成的提示: $out"
+out=$(hook '{"session_id":"s6","prompt":"refactor this function and add tests"}')
+echo "$out" | grep -q '"decision":"block"' && fail "systemone 判一致应放行: $out"
+echo "$out" | grep -q '准确性 93 · 地道性 81' || fail "放行消息应显示 systemone 的两个分数: $out"
+
+# 侧边栏数据:每轮判定都记进 turns.jsonl,systemone 那轮带 via
+[ -f "$EBD_HOME/turns.jsonl" ] || fail "turns.jsonl 应存在"
+grep -q '"via":"systemone"' "$EBD_HOME/turns.jsonl" || fail "turns.jsonl 应记录 systemone 那轮: $(cat "$EBD_HOME/turns.jsonl")"
+grep -q '"passed":false' "$EBD_HOME/turns.jsonl" || fail "turns.jsonl 应记录没通过的轮次"
+grep -q '"sessionId":"s6"' "$EBD_HOME/turns.jsonl" || fail "turns.jsonl 应带 session id,侧边栏按它过滤"
 
 echo "ALL SMOKE TESTS PASSED"

@@ -22,7 +22,8 @@ function resolveApiKey(cfg) {
 // 走 argv 是接受的风险 —— 跟 command 模式下 prompt 本身出现在 argv 里是同一
 // 威胁模型,这是个本地个人工具,不是要扛企业级密钥托管。
 function curlPostJSON(url, headers, bodyObj, timeoutMs) {
-  const args = ["-sS", "--max-time", String(Math.ceil(timeoutMs / 1000)), "-X", "POST", url];
+  // --max-time 接受小数秒:判官的超时预算是毫秒级,不能向上取整成整秒
+  const args = ["-sS", "--max-time", String(timeoutMs / 1000), "-X", "POST", url];
   for (const [k, v] of Object.entries(headers)) args.push("-H", `${k}: ${v}`);
   args.push("-H", "Content-Type: application/json", "--data-binary", "@-");
   const res = spawnSync("curl", args, { input: JSON.stringify(bodyObj), encoding: "utf8", maxBuffer: 10 * 1024 * 1024 });
@@ -145,9 +146,10 @@ function judgeEquivalence(cfg, original, attempt) {
     "missing key requirements, wrong scope, or changed intent are not.\n" +
     "Also judge whether B reads as natural, idiomatic English a native speaker would actually write " +
     "(as opposed to awkward, overly literal, or non-native-sounding phrasing).\n" +
-    'Reply with ONLY a JSON object: {"equivalent": true|false, "score": 0-100, ' +
-    '"hint": "if not equivalent, a short hint (in the language of A) about what is missing or wrong — do NOT give the full translation", ' +
-    '"natural": true|false, "naturalHint": "if natural=false, a more natural/idiomatic way to phrase B, else empty string"}';
+    'Reply with ONLY a JSON object: {"equivalent": true|false, "score": 0-100 (how accurately B keeps the meaning of A), ' +
+    '"hint": "if not equivalent, a short hint (in the language of A) about what is missing or wrong, written to the student in the language of A (call B \"你的重写\" in Chinese, or the same phrase in the language of A; never write the letters A or B) — do NOT give the full translation", ' +
+    '"natural": true|false, "naturalScore": 0-100 (how natural and idiomatic B is as English, independent of meaning), ' +
+    '"naturalHint": "if natural=false, a more natural/idiomatic way to phrase B, else empty string"}';
   return extractJSON(callLLM(cfg, prompt));
 }
 
@@ -175,18 +177,39 @@ function feynmanFeedback(cfg, original, reference, explanation) {
   return extractJSON(callLLM(cfg, prompt));
 }
 
-// 把判定结果里的地道度字段规整成入队用的 {natural, naturalHint}:
+// 0-100 的分数:LLM 可能给字符串/小数/越界值,统一规整;不是有限数就是 null("未判")
+function clampScore(x) {
+  if (x === null || x === undefined || x === "") return null;
+  const n = Number(x);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+// 地道性分数达到这个值才算"地道"(只在判官没给布尔 natural 时用来推断)
+const NATURAL_OK_SCORE = 70;
+
+// 把判定结果里的地道度字段规整成入队用的 {natural, naturalScore, naturalHint}:
 // 字段缺失/类型不对时一律是 null("未判"),不是 false("判过了、不地道")。
 function naturalnessOf(verdict) {
   const v = verdict || {};
+  const naturalScore = clampScore(v.naturalScore);
+  let natural = v.natural === true ? true : (v.natural === false ? false : null);
+  if (natural === null && naturalScore !== null) natural = naturalScore >= NATURAL_OK_SCORE;
   return {
-    natural: v.natural === true ? true : (v.natural === false ? false : null),
+    natural,
+    naturalScore,
     naturalHint: typeof v.naturalHint === "string" && v.naturalHint ? v.naturalHint : null
   };
 }
 
+// 每一轮重写的两个分数:准确性(意思保留得多完整)+ 地道性(英文像不像母语者写的)
+function roundScores(verdict) {
+  const v = verdict || {};
+  return { accuracy: clampScore(v.score), ...naturalnessOf(v) };
+}
+
 module.exports = {
-  callLLM, extractJSON, translate, judgeEquivalence, gradeRecall, feynmanFeedback,
-  naturalnessOf,
+  callLLM, curlPostJSON, extractJSON, translate, judgeEquivalence, gradeRecall, feynmanFeedback,
+  naturalnessOf, roundScores, clampScore, NATURAL_OK_SCORE,
   resolveApiKey, extractOpenAIContent, extractAnthropicContent
 };

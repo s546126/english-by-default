@@ -303,8 +303,9 @@ test("i18n.t: 未知/空语言回退到 en", () => {
 });
 
 test("i18n.t: 支持 {var} 占位符替换", () => {
-  const msg = i18n.t("en", "matchOk", { score: 93 });
-  assert.equal(msg, "✅ english-by-default: Meaning matches (score 93). Pair logged to queue.");
+  const scores = i18n.t("en", "scores", { accuracy: 93, natural: 70 });
+  const msg = i18n.t("en", "matchOk", { scores });
+  assert.equal(msg, "✅ english-by-default: Meaning matches (accuracy 93 · naturalness 70). Pair logged to queue.");
 });
 
 test("i18n.t: 所有文档化语言(detectLanguage 可能返回的 8 种 + en 兜底)的每个 key 都能取到字符串,不抛异常", () => {
@@ -326,10 +327,13 @@ test("i18n.t: 所有文档化语言(detectLanguage 可能返回的 8 种 + en �
 // ---------------------------------------------------------------------------
 
 test("llm.naturalnessOf: 只认布尔 natural,缺失/类型不对都是 null(未判),空 hint 也是 null", () => {
-  assert.deepEqual(llm.naturalnessOf({ natural: true, naturalHint: "" }), { natural: true, naturalHint: null });
-  assert.deepEqual(llm.naturalnessOf({ natural: false, naturalHint: "say X" }), { natural: false, naturalHint: "say X" });
-  assert.deepEqual(llm.naturalnessOf({ natural: "false" }), { natural: null, naturalHint: null });
-  assert.deepEqual(llm.naturalnessOf(null), { natural: null, naturalHint: null });
+  assert.deepEqual(llm.naturalnessOf({ natural: true, naturalHint: "" }), { natural: true, naturalScore: null, naturalHint: null });
+  assert.deepEqual(llm.naturalnessOf({ natural: false, naturalHint: "say X" }), { natural: false, naturalScore: null, naturalHint: "say X" });
+  assert.deepEqual(llm.naturalnessOf({ natural: "false" }), { natural: null, naturalScore: null, naturalHint: null });
+  assert.deepEqual(llm.naturalnessOf(null), { natural: null, naturalScore: null, naturalHint: null });
+  // 没给布尔 natural 时按 naturalScore 推断(>= 70 算地道)
+  assert.equal(llm.naturalnessOf({ naturalScore: 85 }).natural, true);
+  assert.equal(llm.naturalnessOf({ naturalScore: "40" }).natural, false);
 });
 
 test("gate.judgePassed: equivalent 必须是布尔 true,字符串 \"false\" 不能当成通过", () => {
@@ -349,6 +353,194 @@ test("state.getPending: pending.json 不存在时直接返回 null,不创建锁�
 });
 
 // ---------------------------------------------------------------------------
+// src/eval.js
+// ---------------------------------------------------------------------------
+
+test("eval.percentile: nearest-rank,空数组返回 null", () => {
+  const { percentile } = require("../src/eval");
+  assert.equal(percentile([], 50), null);
+  assert.equal(percentile([10, 20, 30, 40], 50), 20);
+  assert.equal(percentile([10, 20, 30, 40], 95), 40);
+});
+
+test("eval.summarize: 出错不计入准确率,误放行/误拦截分开统计", () => {
+  const { summarize } = require("../src/eval");
+  const s = summarize([
+    { id: "a", expected: true, passed: true, ms: 5 },
+    { id: "b", expected: false, passed: true, ms: 7 },   // 误放行
+    { id: "c", expected: true, passed: false, ms: 9 },   // 误拦截
+    { id: "d", expected: false, passed: false, ms: 11 },
+    { id: "e", expected: true, passed: null, ms: 100 }   // 判官出错
+  ]);
+  assert.equal(s.total, 5);
+  assert.equal(s.judged, 4);
+  assert.equal(s.errors, 1);
+  assert.equal(s.accuracy, 0.5);
+  assert.deepEqual(s.falsePass, ["b"]);
+  assert.deepEqual(s.falseBlock, ["c"]);
+  assert.equal(s.p50Ms, 9);
+});
+
+test("eval.runJudge: 用 fake-llm 跑通,FAILWORD 判不一致,其余判一致", () => {
+  const { runJudge } = require("../src/eval");
+  const cfg = { judgeThreshold: 70, llm: { provider: "cli", command: ["node", path.join(__dirname, "fake-llm.js")], timeoutMs: 10000 } };
+  const results = runJudge(cfg, "llm", [
+    { id: "ok", original: "帮我重构", rewrite: "refactor this", equivalent: true },
+    { id: "bad", original: "帮我重构", rewrite: "FAILWORD delete it", equivalent: false }
+  ]);
+  assert.deepEqual(results.map((r) => [r.id, r.passed]), [["ok", true], ["bad", false]]);
+  assert.throws(() => runJudge(cfg, "nope", []), /unknown judge/);
+});
+
+// ---------------------------------------------------------------------------
+// src/judge.js — systemone 判官(用 test/fake-systemone.js 起一个本地桩服务)
+// ---------------------------------------------------------------------------
+
+const { spawn } = require("child_process");
+const judge = require("../src/judge");
+
+// judge 走 spawnSync(curl) 同步阻塞,桩服务必须在独立子进程里,否则同进程的
+// http server 在阻塞期间根本没法响应。
+let fakeServer;
+let fakeBase;
+test.before(async () => {
+  fakeServer = spawn(process.execPath, [path.join(__dirname, "fake-systemone.js")], { stdio: ["ignore", "pipe", "inherit"] });
+  const port = await new Promise((resolve, reject) => {
+    fakeServer.stdout.on("data", (d) => {
+      const m = String(d).match(/READY (\d+)/);
+      if (m) resolve(m[1]);
+    });
+    fakeServer.on("error", reject);
+  });
+  fakeBase = `http://127.0.0.1:${port}`;
+});
+test.after(() => fakeServer && fakeServer.kill());
+
+function systemoneCfg(judgeOverrides) {
+  return {
+    judgeThreshold: 70,
+    llm: { provider: "cli", command: ["node", path.join(__dirname, "fake-llm.js")], timeoutMs: 10000 },
+    judge: { provider: "systemone", baseUrl: fakeBase, model: "laya", apiKey: "local", apiKeyEnv: null,
+      threshold: 0.5, hintFromLLM: true, timeoutMs: 3000, ...judgeOverrides }
+  };
+}
+
+test("judge.systemoneVerdict: 按 wire format 取 noul 概率,score=概率×100,model 取服务端回报的实际模型", () => {
+  const ok = judge.systemoneVerdict(systemoneCfg(), "帮我重构", "refactor this");
+  assert.deepEqual(
+    { via: ok.via, model: ok.model, equivalent: ok.equivalent, score: ok.score, natural: ok.natural, naturalScore: ok.naturalScore },
+    { via: "systemone", model: "laya:multilingual", equivalent: true, score: 93, natural: true, naturalScore: 81 }
+  );
+  const bad = judge.systemoneVerdict(systemoneCfg(), "帮我重构并补测试", "FAILWORD refactor");
+  assert.equal(bad.equivalent, false);
+  assert.equal(bad.score, 12);
+  assert.equal(bad.natural, false);
+});
+
+test("judge.judgeRewrite: 判不一致时向 llm 要提示;判一致时不调 llm", () => {
+  const bad = judge.judgeRewrite(systemoneCfg(), "帮我重构并补测试", "FAILWORD refactor");
+  assert.equal(bad.hint, "漏了测试的要求");
+  const noHint = judge.judgeRewrite(systemoneCfg({ hintFromLLM: false }), "帮我重构并补测试", "FAILWORD refactor");
+  assert.equal(noHint.hint, "");
+});
+
+test("judge.judgeRewrite: 服务端报错或超时都回退到 llm 判定", () => {
+  const broken = judge.judgeRewrite(systemoneCfg({ model: "BROKEN" }), "帮我重构", "refactor this");
+  assert.equal(broken.via, "llm-fallback");
+  assert.equal(broken.equivalent, true);
+  const slow = judge.judgeRewrite(systemoneCfg({ model: "SLOW", timeoutMs: 300 }), "帮我重构", "refactor this");
+  assert.equal(slow.via, "llm-fallback");
+});
+
+test("judge.judgeRewrite: provider=llm 时不碰 systemone", () => {
+  const v = judge.judgeRewrite(systemoneCfg({ provider: "llm", baseUrl: "http://127.0.0.1:1" }), "帮我重构", "refactor this");
+  assert.equal(v.via, "llm");
+  assert.equal(v.stage2, false);
+  assert.equal(v.equivalent, true);
+});
+
+test("judge 两阶段: 第一阶段两项都过线就不调 llm 生成", () => {
+  const ok = judge.judgeRewrite(systemoneCfg(), "帮我重构", "refactor this");
+  assert.equal(ok.stage2, false);
+  assert.equal(ok.naturalHint, null);
+});
+
+test("judge 两阶段: 没过线的才生成 —— 准确性给提示,地道性给更地道的说法", () => {
+  const bad = judge.judgeRewrite(systemoneCfg(), "帮我重构并补测试", "FAILWORD refactor");
+  assert.equal(bad.stage2, true);
+  assert.equal(bad.hint, "漏了测试的要求");
+  assert.equal(bad.naturalHint, "Please also add tests for it.");
+  // 地道性门槛调低到 20:0.3 → 30 分算过线,只补提示不给改写
+  const onlyHint = judge.judgeRewrite(systemoneCfg({ naturalThreshold: 20 }), "帮我重构并补测试", "FAILWORD refactor");
+  assert.equal(onlyHint.natural, true);
+  assert.equal(onlyHint.naturalHint, null);
+  assert.equal(onlyHint.hint, "漏了测试的要求");
+  // 门槛调高到 90:意思对了(0.93)但 81 分不够地道 → 只给改写
+  const onlyNatural = judge.judgeRewrite(systemoneCfg({ naturalThreshold: 90 }), "帮我重构", "refactor this");
+  assert.equal(onlyNatural.equivalent, true);
+  assert.equal(onlyNatural.hint, "");
+  assert.equal(onlyNatural.naturalHint, "Please also add tests for it.");
+  // 两个开关都关:第二阶段整个跳过
+  const none = judge.judgeRewrite(systemoneCfg({ hintFromLLM: false, naturalFromLLM: false }), "帮我重构并补测试", "FAILWORD refactor");
+  assert.equal(none.stage2, false);
+});
+
+test("judge.applyNaturalThreshold: llm 判官按门槛重算 natural,过线就丢掉改写建议", () => {
+  const cfg = { judge: { naturalThreshold: 50 } };
+  const v = judge.applyNaturalThreshold(cfg, { naturalScore: 55, natural: false, naturalHint: "x" });
+  assert.equal(v.natural, true);
+  assert.equal(v.naturalHint, null);
+  const w = judge.applyNaturalThreshold({ judge: {} }, { naturalScore: 55, natural: true, naturalHint: "x" });
+  assert.equal(w.natural, false);
+  assert.equal(w.naturalHint, "x");
+  assert.equal(judge.applyNaturalThreshold(cfg, { naturalScore: null, natural: null }).natural, null);
+});
+
+test("turns: 每轮追加一行,超限裁到最近 KEEP 行", () => {
+  const turns = require("../src/turns");
+  const fs = require("fs");
+  try { fs.unlinkSync(turns.turnsPath()); } catch (_) {}
+  turns.appendTurn({ original: "帮我重构", text: "refactor", passed: true, accuracy: 93, naturalScore: 81, via: "systemone" });
+  const [row] = turns.loadTurns();
+  assert.equal(row.original, "帮我重构");
+  assert.equal(row.accuracy, 93);
+  assert.equal(row.passed, true);
+  const big = "x".repeat(2000);
+  // 每行约 600 字节(original 截到 500),600 行必然越过 256KB 上限触发裁剪
+  for (let i = 0; i < 600; i++) turns.appendTurn({ original: big, text: String(i) });
+  const all = turns.loadTurns(10000);
+  assert.ok(all.length < 600, `kept ${all.length}`);
+  assert.equal(all[all.length - 1].text, "599");
+});
+
+test("gate.judgePassed: systemone 判官只认 equivalent,score 不能按 judgeThreshold 二次放行", () => {
+  const { judgePassed } = require("../src/gate");
+  assert.equal(judgePassed({ judgeThreshold: 70 }, { via: "systemone", equivalent: false, score: 75 }), false);
+  assert.equal(judgePassed({ judgeThreshold: 70 }, { via: "systemone", equivalent: true, score: 55 }), true);
+});
+
+test("judge.extractNoul: 形状不对抛错,不返回 undefined", () => {
+  assert.equal(judge.extractNoul({ answers: { equivalent: { type: "noul", noul: 0.7 } } }, "equivalent"), 0.7);
+  assert.throws(() => judge.extractNoul({ answers: {} }, "equivalent"), /unexpected systemone response/);
+  assert.throws(() => judge.extractNoul({ answers: { equivalent: { noul: "0.7" } } }, "equivalent"), /unexpected/);
+});
+
+test("judge.resolveJudgeKey: apiKeyEnv > apiKey > TYPESAFE_API_KEY", () => {
+  const saved = { A: process.env.EBD_TEST_JUDGE_KEY, T: process.env.TYPESAFE_API_KEY };
+  try {
+    process.env.EBD_TEST_JUDGE_KEY = "from-env";
+    process.env.TYPESAFE_API_KEY = "from-typesafe";
+    assert.equal(judge.resolveJudgeKey({ apiKeyEnv: "EBD_TEST_JUDGE_KEY", apiKey: "plain" }), "from-env");
+    assert.equal(judge.resolveJudgeKey({ apiKeyEnv: null, apiKey: "plain" }), "plain");
+    assert.equal(judge.resolveJudgeKey({ apiKeyEnv: null, apiKey: null }), "from-typesafe");
+    delete process.env.TYPESAFE_API_KEY;
+    assert.equal(judge.resolveJudgeKey({ apiKeyEnv: null, apiKey: null }), null);
+  } finally {
+    for (const [k, v] of [["EBD_TEST_JUDGE_KEY", saved.A], ["TYPESAFE_API_KEY", saved.T]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+});
 // 审计修复回归测试(fix/audit-p0-hardening)
 // ---------------------------------------------------------------------------
 
@@ -655,4 +847,60 @@ test("E10 config.breakStaleLock: 同一把陈旧锁只有一个进程能抢到(r
   config.breakStaleLock(lockPath);
   assert.deepEqual(fs.readdirSync(dir), ["z.lock"]);
   assert.equal(fs.readFileSync(lockPath, "utf8"), "fresh");
+});
+
+// ---------------------------------------------------------------------------
+// 每一轮的两个分数:准确性 + 地道性
+// ---------------------------------------------------------------------------
+
+test("llm.clampScore / roundScores: 分数规整到 0-100 整数,无效值是 null", () => {
+  assert.equal(llm.clampScore("87.6"), 88);
+  assert.equal(llm.clampScore(140), 100);
+  assert.equal(llm.clampScore(-3), 0);
+  assert.equal(llm.clampScore("abc"), null);
+  assert.equal(llm.clampScore(undefined), null);
+  assert.deepEqual(
+    llm.roundScores({ score: 92, natural: false, naturalScore: 60, naturalHint: "Say it like this." }),
+    { accuracy: 92, natural: false, naturalScore: 60, naturalHint: "Say it like this." }
+  );
+});
+
+test("state.setPending: 同一句原文的每一轮都累积进 rounds,换了原文就从头记", () => {
+  state.clearPending("sess-rounds");
+  state.setPending("sess-rounds", "原文A", "zh");
+  state.setPending("sess-rounds", "原文A", "zh", { text: "try 1", accuracy: 40, naturalScore: 80, ts: 1 });
+  state.setPending("sess-rounds", "原文A", "zh", { text: "try 2", accuracy: 60, naturalScore: 70, ts: 2 });
+  assert.deepEqual(state.getPending("sess-rounds").rounds.map((r) => r.text), ["try 1", "try 2"]);
+  state.setPending("sess-rounds", "原文B", "zh");
+  assert.deepEqual(state.getPending("sess-rounds").rounds, []);
+  state.clearPending("sess-rounds");
+});
+
+test("queue.averageOf: 只算有效数值,没有就是 null", () => {
+  assert.equal(queue.averageOf([{ a: 80 }, { a: 91 }, { a: null }, {}], "a"), 86);
+  assert.equal(queue.averageOf([{ a: null }], "a"), null);
+});
+
+test("gate.decide: 每一轮都给出准确性/地道性两个分数,放行时连同各轮记录一起入队", () => {
+  const cfg = { ...config.loadConfig(), mode: "block", llm: { provider: "cli", command: ["node", FAKE_LLM], timeoutMs: 10000 } };
+  const sid = "sess-two-scores";
+  state.clearPending(sid);
+  assert.equal(gate.decide(cfg, sid, "帮我重构这个函数", "test").action, "block");
+
+  const miss = gate.decide(cfg, sid, "FAILWORD rewrite it", "test");
+  assert.equal(miss.action, "block");
+  assert.match(miss.reason, /准确性 40 · 地道性 82/);
+
+  const ok = gate.decide(cfg, sid, "please refactor this function", "test");
+  assert.equal(ok.action, "allow");
+  assert.match(ok.systemMessage, /准确性 95 · 地道性 55/);
+  assert.match(ok.systemMessage, /更地道的说法: Please refactor this function\./);
+
+  const entry = queue.loadQueue().filter((e) => e.original === "帮我重构这个函数").pop();
+  assert.equal(entry.accuracy, 95);
+  assert.equal(entry.naturalScore, 55);
+  assert.deepEqual(entry.rounds.map((r) => [r.text, r.accuracy, r.naturalScore]), [
+    ["FAILWORD rewrite it", 40, 82],
+    ["please refactor this function", 95, 55]
+  ]);
 });

@@ -1,0 +1,23 @@
+{
+  "name": "ebd-sidebar",
+  "version": "0.1.0",
+  "description": "Side pane and a row above the prompt for english-by-default: each English rewrite round with accuracy and naturalness scores, the hint, and a more natural phrasing.",
+  "author": {
+    "name": "s546126"
+  },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "dataDir": {
+      "type": "string",
+      "title": "ebd data folder",
+      "description": "Where english-by-default keeps turns.jsonl (empty: $EBD_HOME or ~/.english-by-default)",
+      "default": ""
+    },
+    "autoOpenPane": {
+      "type": "boolean",
+      "title": "Open pane on start",
+      "description": "Open the rewrite pane when the session starts (only docks on wide terminals)",
+      "default": true
+    }
+  }
+}

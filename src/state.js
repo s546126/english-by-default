@@ -54,15 +54,20 @@ function getPending(sessionId) {
 
 // lang: detectLanguage() 判定出的语言代码(或 null),跟原文一起缓存,
 // 避免 handlePending 每次重入(它是新的 hook 进程)都要重新跑一遍判定。
-function setPending(sessionId, original, lang) {
+function setPending(sessionId, original, lang, round) {
   withLock(lockPath(), () => {
     const all = loadAll();
     const prev = all[sessionId];
+    // 同一句原文的历次英文重写及其两个分数(准确性/地道性),放行时随条目入队;
+    // 换了原文(新的拦截)就从头记。
+    const rounds = prev && prev.original === original && Array.isArray(prev.rounds) ? prev.rounds.slice() : [];
+    if (round) rounds.push(round);
     all[sessionId] = {
       original,
       lang: lang !== undefined ? lang : (prev ? prev.lang : null),
       ts: Date.now(),
-      attempts: prev ? prev.attempts + 1 : 0
+      attempts: prev ? prev.attempts + 1 : 0,
+      rounds
     };
     saveAll(all);
   });

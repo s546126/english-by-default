@@ -44,6 +44,17 @@ The repository ships as a native Claude Code plugin (`.claude-plugin/marketplace
 
 That's it — the `UserPromptSubmit` hook is wired up automatically and starts gating your prompts in `block` mode (the default).
 
+**Sidebar (optional, built like [termwise](https://github.com/nwverse/termwise))**: a separate mod (needs a Claude Code version with mods / function hooks) that reads `~/.english-by-default/turns.jsonl` and shows this session's rounds only:
+
+- **Side pane**: each round's accuracy and naturalness scores, the original, your English, the hint when it failed and a more natural phrasing, with the averages and pass rate on top.
+- **Row above the prompt**: the latest round's hint while you are still rewriting, or the more natural phrasing once it passed; `x` hides it.
+
+```
+/plugin install ebd-sidebar@english-by-default
+```
+
+Commands: `/ebd-sidebar` (open the pane), `/ebd-sidebar close`, `/ebd-sidebar band` (toggle the row above the prompt), `/ebd-sidebar clear`. In `/config` you can turn off opening on start (`autoOpenPane`) or point it at another data folder (`dataDir`).
+
 ### Manual / standalone CLI
 
 You still need this path if you want to use the `ebd` command directly — `ebd x`, `ebd gate`, `ebd quiz`, `ebd review`, `ebd feynman`, `ebd web`, etc. work outside of Claude Code entirely, and the plugin install above does not put an `ebd` binary on your `PATH`.
@@ -77,6 +88,22 @@ ebd provider cli                                      # back to the local-CLI de
 ```
 
 API key resolution order: `llm.apiKeyEnv` (an env var name you point it at) → `llm.apiKey` (plaintext in `config.json`) → the provider's standard env var (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`), so if you've already exported the standard variable you don't need to configure anything. `ebd config` always masks `apiKey` when printing (`sk-t…1234`), it never dumps it in full.
+
+### Judge backend (optional: decision models)
+
+The "does your English rewrite mean the same thing?" check can run on a decision model instead of the LLM. Decision models return a probability in one forward pass instead of generating text, so they answer in milliseconds (local) to a few hundred milliseconds (hosted). Anything that speaks TypeSafe's `/v1/systemone` wire format works:
+
+```bash
+ebd judge                                                          # show current judge (default: llm)
+ebd judge systemone --base-url http://localhost:11435 --model laya # local Ollaya (data stays on your machine)
+ebd judge systemone --key-env TYPESAFE_API_KEY                     # hosted Jev (sends the original and your rewrite to TypeSafe)
+ebd judge llm                                                      # back to the default
+```
+
+- The rewrite passes when the model's probability is at least `judge.threshold` (default `0.5`, `--threshold`).
+- **Two stages**: stage 1, the decision model only scores (accuracy + naturalness). Stage 2 calls the LLM to write text only for a score below its threshold: a "what's missing" hint when accuracy fails (`judge.hintFromLLM`), and a more natural phrasing when naturalness is under `judge.naturalThreshold` (default 70; `judge.naturalFromLLM`). Both are merged into one call when both fail. When both pass, the LLM is not called at all.
+- On any error, a missing key, or a timeout (`judge.timeoutMs`, default 3000), the judge falls back to the LLM, so enabling it never blocks you harder than before.
+- Accuracy varies a lot by model and language. Measure before switching: `ebd eval --judge llm,systemone` runs the 60 labeled multilingual cases in `test/eval/cases.json` and reports accuracy, false passes, false blocks and P50/P95 latency. Use `--model kev` (etc.) to compare local models without changing your config, and `--lang zh` to focus on one language.
 
 ## Usage
 
@@ -139,6 +166,7 @@ Starts a local read-only dashboard (plain Node `http`, no dependencies) showing:
 ## Details
 
 - **Semantic judging** — in `block` mode, your English rewrite is compared to the original by the LLM for meaning, not just language (default threshold: score ≥ 70, configurable via `judgeThreshold` in `config.json`). A mismatch gets a hint, never the full translation, so you have to work it out yourself.
+- **Two scores every round** — each English rewrite is scored twice, 0–100: **accuracy** (how fully it keeps the original's meaning; this is what decides pass/block) and **naturalness** (how idiomatic it sounds to a native speaker; it never blocks you). Both show on every round, e.g. `accuracy 95 · naturalness 55`. When a rewrite passes but isn't natural, you also get a more natural phrasing. Every round's text and scores are saved with the entry (`rounds`), and `ebd stats` and the dashboard show your averages.
 - **giveup** — type `giveup` at any block/rewrite prompt to bail out; you're shown the English translation and it's sent through, and the pair is still logged for review.
 - **cancel** — while a prompt is blocked, type `cancel` (or `取消`) to drop it: nothing is translated or logged, and you can send a fresh request. Slash commands (`/help`, `/clear`, ...) and `!` shell commands still pass straight through while a prompt is blocked, and the pending rewrite is kept. A rewrite that contains a stopword lifts the block and is logged like any other stopword hit.
 - **warn / log** — in `warn` mode the machine translation is given to the model for reference only; your original prompt stays authoritative. In `log` mode nothing is translated at submit time and nothing is injected into the conversation: the original is logged with an empty English side, filled in lazily the next time you review or quiz that entry. This describes the Claude Code hook; the `ebd x` wrapper still translates non-English arguments at submit time in `warn` / `log` mode and passes the English translation to the wrapped command (see `docs/ADAPTERS.md`).
