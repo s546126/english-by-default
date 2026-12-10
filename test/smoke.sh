@@ -53,6 +53,42 @@ cat > "$EBD_HOME/config.json" <<EOF
 EOF
 out=$(hook '{"session_id":"s5","prompt":"帮我写个爬虫"}')
 echo "$out" | grep -q 'additionalContext' || fail "warn 模式应注入英文上下文: $out"
+echo "$out" | grep -q 'for reference only' || fail "warn 上下文应声明仅供参考、原文为准: $out"
+
+# 8. log 模式 → 放行,不注入上下文,english 记 null(懒翻译)
+cat > "$EBD_HOME/config.json" <<EOF2
+{ "mode": "log", "llm": { "command": ["node", "$ROOT/test/fake-llm.js"] } }
+EOF2
+out=$(hook '{"session_id":"s6","prompt":"帮我写个日志模式测试"}')
+echo "$out" | grep -q 'additionalContext' && fail "log 模式不应注入上下文: $out"
+grep '帮我写个日志模式测试' "$EBD_HOME/queue.jsonl" | grep -q '"english":null' || fail "log 模式应入队且 english 为 null"
+
+# 9. block 模式下 pending:斜杠命令透传、cancel 取消
+cat > "$EBD_HOME/config.json" <<EOF2
+{ "mode": "block", "llm": { "command": ["node", "$ROOT/test/fake-llm.js"] } }
+EOF2
+hook '{"session_id":"s7","prompt":"帮我加一个缓存"}' > /dev/null
+out=$(hook '{"session_id":"s7","prompt":"/help"}')
+echo "$out" | grep -q '"decision":"block"' && fail "pending 态下斜杠命令应放行: $out"
+out=$(hook '{"session_id":"s7","prompt":"取消"}')
+echo "$out" | grep -q '"decision":"block"' || fail "cancel 应 block 并提示: $out"
+echo "$out" | grep -q '已取消' || fail "cancel 应提示已取消: $out"
+out=$(hook '{"session_id":"s7","prompt":"just a normal english prompt"}')
+echo "$out" | grep -q '"decision":"block"' && fail "取消后新英文 prompt 应放行: $out"
+
+# 10. 复习打分时 LLM 返回非 JSON → 打印"打分失败，跳过"而不是崩溃
+printf 'BADJSON attempt\n' | node "$ROOT/bin/ebd.js" quiz 1 > "$EBD_HOME/quiz.out" 2>&1 || fail "打分失败不应让 quiz 崩溃: $(cat "$EBD_HOME/quiz.out")"
+grep -q '打分失败，跳过' "$EBD_HOME/quiz.out" || fail "应提示打分失败跳过: $(cat "$EBD_HOME/quiz.out")"
+grep -q '抽查结束' "$EBD_HOME/quiz.out" || fail "打分失败后应继续走完抽查: $(cat "$EBD_HOME/quiz.out")"
+
+printf 'BADJSON explanation\n' | node "$ROOT/bin/ebd.js" feynman > "$EBD_HOME/feynman.out" 2>&1 || fail "费曼打分失败不应崩溃: $(cat "$EBD_HOME/feynman.out")"
+grep -q '打分失败，跳过' "$EBD_HOME/feynman.out" || fail "费曼应提示打分失败跳过: $(cat "$EBD_HOME/feynman.out")"
+
+# 11. provider --key:提示改用 --key-env,config.json 权限 0600
+out=$(node "$ROOT/bin/ebd.js" provider openai --key sk-test-123456789)
+echo "$out" | grep -q -- '--key-env' || fail "--key 应提示改用 --key-env: $out"
+perm=$(node -e 'console.log((require("fs").statSync(process.argv[1]).mode & 0o777).toString(8))' "$EBD_HOME/config.json")
+[ "$perm" = "600" ] || fail "config.json 权限应为 600,实际 $perm"
 
 # 8. systemone 判官(本地桩服务):阻断 → FAILWORD 继续拦且带 llm 提示 → 正常重写放行
 node "$ROOT/test/fake-systemone.js" > "$EBD_HOME/fake-systemone.out" &

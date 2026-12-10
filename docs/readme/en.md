@@ -15,9 +15,10 @@ You type: "帮我重构这个函数,保持接口不变"
    │                   You: "refactor this function but keep the interface unchanged"
    │                   LLM judge: ✅ score 93 — allowed through, pair logged
    │                   (type giveup at any point to get the English phrasing and continue)
+   │                   (or type cancel / 取消 to drop it; /commands still pass through)
    │
    ├─ warn mode  ──→ ⚠️ Warned, auto-translated to English, and logged
-   ├─ log mode   ──→ Silently translated and logged
+   ├─ log mode   ──→ Logged only (Claude Code hook: no translation at submit time; filled in at review)
    └─ hits a stopword (e.g. "urgent"/"紧急") ──→ ⚡ block skipped, allowed straight through, still logged
 ```
 
@@ -70,7 +71,7 @@ Configure it with the CLI:
 
 ```bash
 ebd provider                                          # show current provider config (keys are masked)
-ebd provider openai --key sk-...  --model gpt-4o-mini
+ebd provider openai --key sk-...  --model gpt-4o-mini   # stores the key in config.json (0600); prints a hint to prefer --key-env
 ebd provider anthropic --key-env ANTHROPIC_API_KEY    # read the key from an env var instead of storing it in config.json
 ebd provider cli                                      # back to the local-CLI default
 ```
@@ -155,6 +156,11 @@ Starts a local read-only dashboard (plain Node `http`, no dependencies) showing:
 
 - **Semantic judging** — in `block` mode, your English rewrite is compared to the original by the LLM for meaning, not just language (default threshold: score ≥ 70, configurable via `judgeThreshold` in `config.json`). A mismatch gets a hint, never the full translation, so you have to work it out yourself.
 - **giveup** — type `giveup` at any block/rewrite prompt to bail out; you're shown the English translation and it's sent through, and the pair is still logged for review.
+- **cancel** — while a prompt is blocked, type `cancel` (or `取消`) to drop it: nothing is translated or logged, and you can send a fresh request. Slash commands (`/help`, `/clear`, ...) and `!` shell commands still pass straight through while a prompt is blocked, and the pending rewrite is kept. A rewrite that contains a stopword lifts the block and is logged like any other stopword hit.
+- **warn / log** — in `warn` mode the machine translation is given to the model for reference only; your original prompt stays authoritative. In `log` mode nothing is translated at submit time and nothing is injected into the conversation: the original is logged with an empty English side, filled in lazily the next time you review or quiz that entry. This describes the Claude Code hook; the `ebd x` wrapper still translates non-English arguments at submit time in `warn` / `log` mode and passes the English translation to the wrapped command (see `docs/ADAPTERS.md`).
+- **Timeout** — each LLM call times out after 20 s by default (`llm.timeoutMs` in `config.json`), and the prompt is then let through (fail-open).
+- **What gets inspected** — fenced blocks (```` ``` ````, `~~~`, and 4+-backtick fences wrapping a nested ```` ``` ````) and inline code are ignored when detecting non-English. English stopwords match whole words only (`asap` does not fire on `pasapalabra`). `ebd x` passes existing files, flags (`-x`, `--opt=...`) and path-like arguments (`./`, `../`, `/`, `~/`) through untouched.
+- **Local safety** — `config.json` is written with `0600` permissions; prefer `ebd provider ... --key-env NAME` over `--key` so the key itself never lands in the file. The dashboard rejects any request whose `Host` header is not `127.0.0.1` / `localhost` / `[::1]` (DNS-rebinding protection).
 - **Queue** — stored at `~/.english-by-default/queue.jsonl`, one JSON object per line, capped at the most recent 1000 entries by default (`queueSize` in `config.json`).
 - **Stopwords** — entries let through via a stopword match are logged without a synchronous translation (so nothing slows down a real emergency); the English version is filled in lazily the next time you review or quiz that entry.
 - **Fail-open** — any LLM call failure, timeout, or hook exception allows the prompt through unmodified. This tool must never be the reason legitimate work gets blocked.

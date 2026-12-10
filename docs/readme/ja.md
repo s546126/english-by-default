@@ -37,9 +37,10 @@ You type: "帮我重构这个函数,保持接口不变"
    │                   You: "refactor this function but keep the interface unchanged"
    │                   LLM judge: ✅ score 93 — allowed through, pair logged
    │                   (type giveup at any point to get the English phrasing and continue)
+   │                   (or type cancel / 取消 to drop it; /commands still pass through)
    │
    ├─ warn mode  ──→ ⚠️ Warned, auto-translated to English, and logged
-   ├─ log mode   ──→ Silently translated and logged
+   ├─ log mode   ──→ Logged only (Claude Code hook: no translation at submit time; filled in at review)
    └─ hits a stopword (e.g. "urgent"/"紧急") ──→ ⚡ block skipped, allowed straight through, still logged
 ```
 
@@ -144,6 +145,11 @@ ebd web [port]   # default port 4173
 
 - **意味の採点(Semantic judging)** — `block` モードでは、英語への書き直しがLLMによって原文と意味の面で比較されます(言語だけでなく)。デフォルトの閾値はスコア70以上で、`config.json` の `judgeThreshold` で変更できます。一致しない場合はヒントのみが示され、完全な翻訳は与えられません。あくまで自分で答えを導き出す必要があります。
 - **giveup** — 差し止め・書き直しのプロンプトでいつでも `giveup` と入力すれば切り上げられます。英訳が表示されてそのまま送信され、ペアは復習用にきちんと記録されます。
+- **cancel** — 差し止め中に `cancel`(または `取消`)と入力すると、そのメッセージは破棄されます。翻訳もキュー記録もされないので、そのまま新しいリクエストを送れます。差し止め中でもスラッシュコマンド(`/help`、`/clear` など)と `!` で始まるシェルコマンドはそのまま通り、書き直し待ちの原文は保持されます。書き直しに緊急ワードが含まれていれば差し止めは解除され、通常の緊急ワードと同様に記録されます。
+- **warn / log** — `warn` モードでは機械翻訳は参考情報としてのみモデルに渡され、あなたの原文が正となります。`log` モードでは送信時に翻訳もコンテキスト注入も行わず、英語欄を空のまま原文を記録し、次の復習・クイズ時に遅延翻訳で補います。 これは Claude Code フックの動作です。`ebd x` ラッパーは `warn` / `log` モードでも送信時に非英語の引数を翻訳し、英訳をラップ対象のコマンドに渡します(`docs/ADAPTERS.md` 参照)。
+- **タイムアウト** — LLM 呼び出しはデフォルトで 20 秒でタイムアウトし(`config.json` の `llm.timeoutMs`)、その場合プロンプトはそのまま通過します(fail-open)。
+- **判定対象** — フェンスブロック(```` ``` ````、`~~~`、内側に ```` ``` ```` を含む 4 個以上のバッククォートのフェンス)とインラインコードは非英語判定から除外されます。英語の緊急ワードは単語単位でのみ一致します(`asap` は `pasapalabra` に反応しません)。`ebd x` は既存のファイル、フラグ(`-x`、`--opt=...`)、パス形式の引数(`./`、`../`、`/`、`~/` で始まるもの)をそのまま渡します。
+- **ローカルの安全性** — `config.json` は `0600` 権限で書き込まれます。キー自体をファイルに残さないよう、`--key` より `ebd provider ... --key-env 変数名` を推奨します。ダッシュボードは `Host` ヘッダーが `127.0.0.1` / `localhost` / `[::1]` 以外のリクエストを拒否します(DNS リバインディング対策)。
 - **キュー(Queue)** — `~/.english-by-default/queue.jsonl` に保存され、1行につき1つのJSONオブジェクトが記録されます。デフォルトでは直近1000件まで(`config.json` の `queueSize`)に制限されます。
 - **ストップワード(Stopwords)** — ストップワードの一致によって通過したエントリは、同期的な翻訳なしで記録されます(本当に緊急のときに何も遅らせないため)。英訳は、そのエントリを次回レビューまたはクイズする際に遅延して補完されます。
 - **フェイルオープン(Fail-open)** — LLM呼び出しの失敗、タイムアウト、フックの例外が発生した場合、プロンプトは変更なしでそのまま通過します。このツールが原因で正当な作業が差し止められることは、決してあってはなりません。

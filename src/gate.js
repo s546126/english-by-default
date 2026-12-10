@@ -1,5 +1,5 @@
 // 核心闸门:hook 和 CLI 包装器共用的决策逻辑
-const { isNonEnglish, hasStopword, isGiveup, detectLanguage } = require("./detect");
+const { isNonEnglish, hasStopword, isGiveup, isCancel, detectLanguage } = require("./detect");
 const { translate, naturalnessOf } = require("./llm");
 const { judgeRewrite } = require("./judge");
 const { enqueue } = require("./queue");
@@ -16,6 +16,14 @@ function judgePassed(cfg, verdict) {
   return verdict.equivalent === true || (Number(verdict.score) || 0) >= cfg.judgeThreshold;
 }
 
+// 斜杠命令(/help、/clear、/plugin:cmd ...)和 ! 开头的 shell 透传不是自然语言
+// 重写。要求 "/" 后紧跟命令名并以空白/结尾收尾,所以 "/usr/local ..." 这种
+// 以路径开头的英文重写不会被误当成命令绕过语义判定。
+const SLASH_COMMAND_RE = /^\/[a-z][\w:-]*(\s|$)/i;
+function isCommandPassthrough(text) {
+  return SLASH_COMMAND_RE.test(text) || text.startsWith("!");
+}
+
 // 返回 { action: "allow"|"block", reason?, additionalContext?, systemMessage? }
 function decide(cfg, sessionId, prompt, source) {
   if (process.env.EBD_INTERNAL) return { action: "allow" };
@@ -26,6 +34,7 @@ function decide(cfg, sessionId, prompt, source) {
   // 只要碰巧以 '/' 或 '!' 开头(比如提到路径 "/usr/local ..."),就会绕过
   // isGiveup/isNonEnglish/judgeEquivalence,而且这个会话的 pending 记录
   // 还留在磁盘上没清掉,会在下一条无关的新 prompt 上诡异地重新拦截。
+  // pending 态下只有真正的斜杠命令/! 透传才直通(见 handlePending 开头)。
   const pending = getPending(sessionId);
 
   if (pending) {
@@ -57,7 +66,15 @@ function decide(cfg, sessionId, prompt, source) {
     };
   }
 
-  // warn / log:翻译后放行,英文版作为上下文喂给 LLM。
+  // log:只记录不翻译、不注入上下文 —— 用户原文原样送给模型,不平白多一次
+  // 阻塞输入的 LLM 调用;英文在 review/quiz 时由 ensureEnglish 懒翻译补上。
+  if (cfg.mode === "log") {
+    enqueue(cfg, { original: text, english: null, mode: "log", source });
+    return { action: "allow" };
+  }
+
+  // warn:翻译后放行,英文版仅作参考上下文;用户原文仍是权威,机器译文
+  // 可能有误,不能让它覆盖用户本意。
   // 这里的英文是机器翻译,不是用户自己写的,不做地道度判定(给模型自己的
   // 译文打"地道分"没有学习价值,还白白多一次阻塞用户输入的 LLM 调用)。
   let english = null;
@@ -67,24 +84,43 @@ function decide(cfg, sessionId, prompt, source) {
   enqueue(cfg, { original: text, english, mode: cfg.mode, source });
 
   const ctx = english
-    ? "english-by-default: The user's message translated to English:\n" + english +
-      "\nPlease treat this English version as the user's request."
+    ? "english-by-default: English translation of the user's message " +
+      "(for reference only; the user's original prompt is authoritative):\n" + english
     : null;
 
-  if (cfg.mode === "warn") {
-    return {
-      action: "allow",
-      additionalContext: ctx,
-      systemMessage: t(lang, "warnPrefix", { english: english || t(lang, "translationFailedShort") })
-    };
-  }
-  return { action: "allow", additionalContext: ctx }; // log 模式静默
+  return {
+    action: "allow",
+    additionalContext: ctx,
+    systemMessage: t(lang, "warnPrefix", { english: english || t(lang, "translationFailedShort") })
+  };
 }
 
 function handlePending(cfg, sessionId, text, pending, source) {
   // pending.lang 是原文第一次被拦截时缓存的语言判定结果(见 decide()),
   // 这里各分支都复用它,不重新跑 detectLanguage。
   const lang = pending.lang || null;
+
+  // 斜杠命令 / ! 透传:直接放行,pending 原样保留(用户执行完 /help 之类
+  // 还要回来继续重写),也不入队。
+  if (isCommandPassthrough(text)) return { action: "allow" };
+
+  // 取消:丢弃被拦的原文,不翻译、不入队,提示用户发新请求。这一轮仍然
+  // block —— "cancel" 本身不是要发给模型的内容。
+  if (isCancel(text, cfg.cancelWords)) {
+    clearPending(sessionId);
+    return { action: "block", reason: t(lang, "cancelled") };
+  }
+
+  // 紧急词:跟非 pending 路径一致 —— 跳过拦截直接放行并按 stopword 记录,
+  // 同时清掉 pending,不然下一条无关 prompt 又会被旧原文拦住。记录的是
+  // 非英文的那句(这条紧急输入本身是非英文就记它,否则记被放下的原文),
+  // 避免把一句英文当成"待翻译原文"塞进复习队列。
+  if (hasStopword(text, cfg.stopwords)) {
+    clearPending(sessionId);
+    const original = isNonEnglish(text) ? text : pending.original;
+    enqueue(cfg, { original, english: null, mode: "stopword", skipped: true, source });
+    return { action: "allow", systemMessage: t(detectLanguage(text) || lang, "stopwordBypass") };
+  }
 
   // 放弃:给出英文表达并继续
   if (isGiveup(text, cfg.giveupWords)) {
@@ -144,4 +180,4 @@ function handlePending(cfg, sessionId, text, pending, source) {
   };
 }
 
-module.exports = { decide, judgePassed };
+module.exports = { decide, judgePassed, isCommandPassthrough };

@@ -100,14 +100,26 @@ function callLLM(cfg, prompt) {
   return (res.stdout || "").trim();
 }
 
-// 从输出里抠出第一个 JSON 对象
+// 从输出里抠出第一个 JSON 对象。扫描时识别字符串字面量和转义:hint/feedback
+// 里出现的 "}" 或 "{"(比如 "use {} instead")不能参与花括号配平,否则会在
+// 字符串中间截断、JSON.parse 抛错,把一次正常的判定当成服务故障。
 function extractJSON(text) {
   const start = text.indexOf("{");
   if (start === -1) throw new Error("no JSON in llm output");
   let depth = 0;
+  let inString = false;
+  let escape = false;
   for (let i = start; i < text.length; i++) {
-    if (text[i] === "{") depth++;
-    else if (text[i] === "}") {
+    const ch = text[i];
+    if (inString) {
+      if (escape) escape = false;
+      else if (ch === "\\") escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}") {
       depth--;
       if (depth === 0) return JSON.parse(text.slice(start, i + 1));
     }

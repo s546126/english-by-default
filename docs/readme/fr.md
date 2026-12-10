@@ -37,9 +37,10 @@ You type: "帮我重构这个函数,保持接口不变"
    │                   You: "refactor this function but keep the interface unchanged"
    │                   LLM judge: ✅ score 93 — allowed through, pair logged
    │                   (type giveup at any point to get the English phrasing and continue)
+   │                   (or type cancel / 取消 to drop it; /commands still pass through)
    │
    ├─ warn mode  ──→ ⚠️ Warned, auto-translated to English, and logged
-   ├─ log mode   ──→ Silently translated and logged
+   ├─ log mode   ──→ Logged only (Claude Code hook: no translation at submit time; filled in at review)
    └─ hits a stopword (e.g. "urgent"/"紧急") ──→ ⚡ block skipped, allowed straight through, still logged
 ```
 
@@ -144,6 +145,11 @@ Démarre un tableau de bord local en lecture seule (module `http` natif de Node,
 
 - **Jugement sémantique** — en mode `block`, le LLM compare votre reformulation en anglais à l'original sur le sens, pas seulement sur la langue (seuil par défaut : score ≥ 70, configurable via `judgeThreshold` dans `config.json`). Un décalage reçoit un indice, jamais la traduction complète, donc vous devez le trouver vous-même.
 - **giveup** — tapez `giveup` à n'importe quelle invite de blocage/reformulation pour abandonner ; la traduction anglaise vous est montrée et elle est transmise, et la paire est quand même enregistrée pour révision.
+- **cancel** — tant qu'une invite est bloquée, tapez `cancel` (ou `取消`) pour l'abandonner : rien n'est traduit ni enregistré, et vous pouvez envoyer une nouvelle demande. Les commandes slash (`/help`, `/clear`, ...) et les commandes shell préfixées par `!` passent toujours directement pendant le blocage, et l'original en attente de reformulation est conservé. Une reformulation qui contient un mot d'urgence lève le blocage et est enregistrée comme n'importe quel mot d'urgence.
+- **warn / log** — en mode `warn`, la traduction automatique est transmise au modèle à titre indicatif seulement ; votre invite d'origine fait foi. En mode `log`, rien n'est traduit à l'envoi et rien n'est injecté dans la conversation : l'original est enregistré avec une partie anglaise vide, complétée à la demande lors de la prochaine révision ou du prochain quiz sur cette entrée. Ceci décrit le hook Claude Code ; l'enveloppe `ebd x` traduit toujours les arguments non anglais à l'envoi en mode `warn` / `log` et transmet la traduction anglaise à la commande enveloppée (voir `docs/ADAPTERS.md`).
+- **Délai d'expiration** — chaque appel au LLM expire après 20 s par défaut (`llm.timeoutMs` dans `config.json`), et l'invite passe alors telle quelle (fail-open).
+- **Ce qui est inspecté** — les blocs délimités (```` ``` ````, `~~~` et les clôtures de 4+ backticks qui entourent un ```` ``` ```` imbriqué) et le code en ligne sont ignorés pour la détection du non-anglais. Les mots d'urgence anglais ne correspondent qu'à des mots entiers (`asap` ne se déclenche pas sur `pasapalabra`). `ebd x` laisse intacts les fichiers existants, les options (`-x`, `--opt=...`) et les arguments en forme de chemin (`./`, `../`, `/`, `~/`).
+- **Sécurité locale** — `config.json` est écrit avec les permissions `0600` ; préférez `ebd provider ... --key-env NOM` à `--key`, pour que la clé elle-même n'atterrisse jamais dans le fichier. Le tableau de bord rejette toute requête dont l'en-tête `Host` n'est pas `127.0.0.1` / `localhost` / `[::1]` (protection contre le DNS rebinding).
 - **File d'attente** — stockée dans `~/.english-by-default/queue.jsonl`, un objet JSON par ligne, limitée par défaut aux 1000 entrées les plus récentes (`queueSize` dans `config.json`).
 - **Stopwords (mots-clés d'urgence)** — les entrées laissées passer via une correspondance de stopword sont enregistrées sans traduction synchrone (pour que rien ne ralentisse une véritable urgence) ; la version anglaise est renseignée paresseusement la prochaine fois que vous révisez ou testez cette entrée.
 - **Fail-open** — tout échec d'appel au LLM, tout délai dépassé, ou toute exception du hook laisse passer le prompt sans modification. Cet outil ne doit jamais être la raison pour laquelle un travail légitime est bloqué.
