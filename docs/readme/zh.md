@@ -112,21 +112,6 @@ ebd model                                                    # 查看每个用�
 ebd model judge --follow                                     # 改回跟随 default
 ```
 
-**Agent 类提供方**(`acp` / `cursor-sdk`):
-
-- **Antigravity**(`--preset antigravity`):拉起 `agy acp`,按 Agent Client Protocol v1(stdio 上的 JSON-RPC)新建会话、发 prompt、拼回复。用 agy 已登录的账号(没登录先 `agy acp --login`)。任何 ACP agent 都能用 `--api acp --command "<命令>"` 接进来。
-- **Cursor**(`--preset cursor`):用官方 `@cursor/sdk`(需 `npm install -g @cursor/sdk`,Node >= 22.13,key 读 `CURSOR_API_KEY`)的 `Agent.prompt`,模型必填,`ebd provider models cursor` 列出可用的。
-- 两者都只要文字:ACP agent 的工具权限请求一律拒绝,会话放在用完即删的空临时目录;Cursor 不给任何工具(`tools: []`),文件树是空的(`emptyFs()`),也不读项目规则。
-- agent 冷启动比直连 API 慢,可以用 `--timeout-ms` 单独放宽(上限是 hook 预算 50 秒);卡输入的 `judge` 仍建议用直连 API,agent 更适合 `translate` / `review`。
-
-```bash
-ebd provider add agy --preset antigravity --timeout-ms 45000
-ebd provider models agy                       # agent 报的可用模型
-ebd model review agy gemini-3-pro
-ebd provider add cursor --preset cursor --model composer-2
-ebd model translate cursor
-```
-
 显式绑定的提供方不存在或调用失败时不会悄悄换成别的提供方,而是照常 fail-open 放行;正在被用途使用的提供方要加 `--force` 才能删。`ebd config` 打印时 key 和请求头的值都会打码。
 
 ### 判官后端(可选:决策模型)

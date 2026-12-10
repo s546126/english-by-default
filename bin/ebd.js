@@ -39,9 +39,9 @@ const HELP = `ebd — English by Default
 
   ebd stopwords list|add <w>|rm <w>   紧急词管理 (命中即跳过阻断)
   ebd provider                  查看模型提供方和各用途用的模型
-  ebd provider presets          内置预设: claude-cli / cliproxyapi / antigravity(ACP) / cursor(Agent SDK) / openai / anthropic / openrouter / deepseek / ollama
+  ebd provider presets          内置预设: claude-cli / cliproxyapi / openai / anthropic / openrouter / deepseek / ollama
   ebd provider add <名字> --preset <预设> [--model M] [--key-env NAME]
-  ebd provider add <名字> --api chat|responses|messages|cli|acp|cursor-sdk [--base-url URL] [--command CMD] [--key-env NAME] [--header 'K: V'] [--model M] [--timeout-ms N]
+  ebd provider add <名字> --api chat|responses|messages|cli --base-url URL [--key-env NAME] [--header 'K: V'] [--model M]
   ebd provider models <名字> [--save]   拉取模型列表        ebd provider test <名字> [--model M]   连通测试
   ebd provider rm <名字> [--force]
   ebd model [<用途> <提供方> [模型] | <用途> --follow]

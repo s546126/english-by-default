@@ -5,7 +5,6 @@
 // callLLM 及其所有调用方(gate.js/review.js/bin/ebd.js)都改成 async,
 // 属于一次意外从"翻译工具"膨胀成"全异步重构"的范围蔓延,不值得。
 const { curlPostJSON } = require("./http");
-const { MAX_LLM_TIMEOUT_MS } = require("./config");
 const { resolveTarget, callConnection, extractChatContent, extractMessagesContent } = require("./providers");
 
 // key 优先级:apiKeyEnv 指定的环境变量 > apiKey 明文配置 > 对应 provider 的
@@ -22,10 +21,7 @@ function resolveApiKey(cfg) {
 // 按用途找到提供方和模型再调用(见 providers.js)。purpose 省略时等同 default。
 function callLLM(cfg, prompt, purpose) {
   const t = resolveTarget(cfg, purpose);
-  // 提供方可以有自己的超时(agent 类冷启动慢),但不超过 hook 的总预算
-  const own = Number(t.conn.timeoutMs);
-  const timeoutMs = Number.isFinite(own) && own > 0 ? Math.min(own, MAX_LLM_TIMEOUT_MS) : cfg.llm.timeoutMs;
-  return callConnection(t.name, t.conn, t.model, prompt, timeoutMs);
+  return callConnection(t.name, t.conn, t.model, prompt, cfg.llm.timeoutMs);
 }
 
 // 从输出里抠出第一个 JSON 对象。扫描时识别字符串字面量和转义:hint/feedback

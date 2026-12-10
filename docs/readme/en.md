@@ -109,21 +109,6 @@ ebd model                                                    # what each purpose
 ebd model judge --follow                                     # follow default again
 ```
 
-**Agent providers** (`acp` / `cursor-sdk`):
-
-- **Antigravity** (`--preset antigravity`) starts `agy acp` and speaks Agent Client Protocol v1 (JSON-RPC over stdio): new session, one prompt, the reply chunks joined. It uses agy's signed-in account (run `agy acp --login` first if needed). Any ACP agent works with `--api acp --command "<command>"`.
-- **Cursor** (`--preset cursor`) calls `Agent.prompt` from the official `@cursor/sdk` (`npm install -g @cursor/sdk`, Node >= 22.13, key from `CURSOR_API_KEY`). A model is required; `ebd provider models cursor` lists them.
-- Both are used for text only: an ACP agent's tool permission requests are always refused and its session runs in an empty temp folder that is deleted afterwards; the Cursor agent gets no tools (`tools: []`), an empty file tree (`emptyFs()`) and no project rules.
-- Agents start slower than a direct API. Raise one provider's budget with `--timeout-ms` (capped at the hook's 50 s). Keep the blocking `judge` on a direct API; agents suit `translate` and `review`.
-
-```bash
-ebd provider add agy --preset antigravity --timeout-ms 45000
-ebd provider models agy                       # models the agent reports
-ebd model review agy gemini-3-pro
-ebd provider add cursor --preset cursor --model composer-2
-ebd model translate cursor
-```
-
 A provider you bound explicitly is never silently swapped for another one: if it is missing or fails, the gate fails open as before. A provider in use needs `--force` to be removed. `ebd config` masks keys and header values.
 
 ### Judge backend (optional: decision models)
