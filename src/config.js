@@ -25,6 +25,11 @@ const DEFAULTS = {
     // 也不能让用户每条消息干等一分半。实际生效值见 effectiveTimeoutMs()(上限 MAX_LLM_TIMEOUT_MS)。
     timeoutMs: 20000
   },
+  // 模型提供方(具名连接)与用途绑定,见 src/providers.js。都为空时用上面的 llm。
+  // providers: { "<名字>": { api: cli|chat|responses|messages, baseUrl, apiKeyEnv, apiKey, headers, defaultModel, command, modelFlag } }
+  // models:    { default, translate, judge, refine, review: { provider, model } },没绑的跟随 default(refine 先跟随 judge)
+  providers: {},
+  models: {},
   // 语义判定(英文重写 vs 原文)的后端。llm = 走上面的 llm 配置(默认);
   // systemone = TypeSafe /v1/systemone 协议的决策模型:Jev 云端,或本机 Ollaya
   // (baseUrl 改成 http://localhost:11435、model 改成 laya / kev / decider 等)。
@@ -130,6 +135,8 @@ function loadConfig() {
   merged.llm = { ...DEFAULTS.llm, ...(cfg.llm || {}) };
   merged.llm.timeoutMs = effectiveTimeoutMs(merged.llm.timeoutMs);
   merged.judge = { ...DEFAULTS.judge, ...(cfg.judge || {}) };
+  merged.providers = { ...(cfg.providers || {}) };
+  merged.models = { ...(cfg.models || {}) };
   return merged;
 }
 

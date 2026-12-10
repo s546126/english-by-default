@@ -89,6 +89,28 @@ ebd provider cli                                      # back to the local-CLI de
 
 API key resolution order: `llm.apiKeyEnv` (an env var name you point it at) → `llm.apiKey` (plaintext in `config.json`) → the provider's standard env var (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`), so if you've already exported the standard variable you don't need to configure anything. `ebd config` always masks `apiKey` when printing (`sk-t…1234`), it never dumps it in full.
 
+### Model providers and purposes (like Persona; works with gateways such as CLIProxyAPI)
+
+`llm` above is one global backend. To use different models per purpose, or to go through a gateway such as CLIProxyAPI, OpenRouter or Ollama, add **model providers**:
+
+- A **provider** is a named connection with one protocol: `cli` (local command), `chat` (OpenAI Chat Completions), `responses` (OpenAI Responses) or `messages` (Anthropic Messages), plus an optional key (prefer `--key-env`, which stores only the variable name), custom headers (`--header`) and a default model.
+- Each **purpose** binds a provider and model: `translate`, `judge` (meaning check and both scores), `refine` (stage-2 hint and more natural phrasing) and `review` (review grading). An unbound purpose follows `default` (`refine` follows `judge` first); with no `default`, the old `llm` config is used, so existing configs keep working.
+- Presets: `claude-cli`, `cliproxyapi` (`http://127.0.0.1:8317/v1`, key from `CLIPROXY_API_KEY`), `openai`, `anthropic`, `openrouter`, `deepseek`, `ollama`.
+
+```bash
+ebd provider presets                                         # list presets
+ebd provider add cliproxy --preset cliproxyapi               # local CLIProxyAPI (the first provider becomes default)
+ebd provider models cliproxy --save                          # fetch the gateway's model list
+ebd model default cliproxy gemini-2.5-flash                  # default model
+ebd provider add claude --api messages --base-url http://127.0.0.1:8317 --key-env CLIPROXY_API_KEY --model claude-sonnet-4-5
+ebd model judge claude                                       # judging on Claude (refine follows it)
+ebd provider test claude                                     # one call: reachability and latency
+ebd model                                                    # what each purpose resolves to
+ebd model judge --follow                                     # follow default again
+```
+
+A provider you bound explicitly is never silently swapped for another one: if it is missing or fails, the gate fails open as before. A provider in use needs `--force` to be removed. `ebd config` masks keys and header values.
+
 ### Judge backend (optional: decision models)
 
 The "does your English rewrite mean the same thing?" check can run on a decision model instead of the LLM. Decision models return a probability in one forward pass instead of generating text, so they answer in milliseconds (local) to a few hundred milliseconds (hosted). Anything that speaks TypeSafe's `/v1/systemone` wire format works:
