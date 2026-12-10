@@ -92,6 +92,28 @@ ebd install claude-code    # writes a UserPromptSubmit hook into ~/.claude/setti
 
 翻译和评判默认使用本地的 `claude -p --model haiku` CLI。你可以把 `~/.english-by-default/config.json` 里的 `llm.command` 指向任何 CLI,只要它的最后一个参数是提示词、标准输出是回答即可(比如 `codex exec`)。
 
+### 模型提供方与用途(参考 Persona,支持 CLIProxyAPI 这类网关)
+
+上面的 `llm` 是一个全局后端。需要按用途分开、或者接 CLIProxyAPI / OpenRouter / Ollama 这类网关时,用**模型提供方**:
+
+- **提供方**是具名连接,每个定好协议:`cli`(本机命令)、`chat`(OpenAI Chat Completions)、`responses`(OpenAI Responses)、`messages`(Anthropic Messages)。可带 key(推荐 `--key-env` 只记环境变量名)、自定义请求头(`--header`)、默认模型。
+- **用途**各自绑定「提供方 + 模型」:`translate` 翻译、`judge` 语义判定和两个分数、`refine` 第二阶段的提示和更地道的说法、`review` 复习打分。没绑的跟随 `default`(`refine` 先跟随 `judge`);`default` 也没设时用旧版 `llm` 配置,老配置不用改。
+- 内置预设:`claude-cli`、`cliproxyapi`(`http://127.0.0.1:8317/v1`,key 读 `CLIPROXY_API_KEY`)、`openai`、`anthropic`、`openrouter`、`deepseek`、`ollama`。
+
+```bash
+ebd provider presets                                         # 看有哪些预设
+ebd provider add cliproxy --preset cliproxyapi               # 接本机 CLIProxyAPI(第一个加的自动成为 default)
+ebd provider models cliproxy --save                          # 拉取网关的模型列表
+ebd model default cliproxy gemini-2.5-flash                  # 默认用这个模型
+ebd provider add claude --api messages --base-url http://127.0.0.1:8317 --key-env CLIPROXY_API_KEY --model claude-sonnet-4-5
+ebd model judge claude                                       # 判定单独用 Claude(refine 跟着它)
+ebd provider test claude                                     # 发一句话测连通和延迟
+ebd model                                                    # 查看每个用途最终用的是谁
+ebd model judge --follow                                     # 改回跟随 default
+```
+
+显式绑定的提供方不存在或调用失败时不会悄悄换成别的提供方,而是照常 fail-open 放行;正在被用途使用的提供方要加 `--force` 才能删。`ebd config` 打印时 key 和请求头的值都会打码。
+
 ### 判官后端(可选:决策模型)
 
 "英文重写和原文意思是否一致"这一步,可以换成决策模型来判。决策模型一次前向计算直接给出概率,不生成文字,所以本机几毫秒、云端几百毫秒就能出结果。任何兼容 TypeSafe `/v1/systemone` 协议的服务都能用:

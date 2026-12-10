@@ -7,7 +7,8 @@
 //
 // 两阶段:第一阶段只打分(决策模型,毫秒级);第二阶段只在分数没过线时才调
 // LLM 生成文字 —— 准确性不够给"缺了什么",地道性不够给更地道的说法。
-const { curlPostJSON, callLLM, extractJSON, judgeEquivalence, clampScore, NATURAL_OK_SCORE } = require("./llm");
+const { curlPostJSON } = require("./http");
+const { callLLM, extractJSON, judgeEquivalence, clampScore, NATURAL_OK_SCORE } = require("./llm");
 
 const DEFAULT_BASE_URL = "https://api.typesafe.ai";
 const DEFAULT_MODEL = "jev-latest";
@@ -88,7 +89,7 @@ function refine(cfg, original, attempt, need) {
     "A (original):\n" + original + "\n\n" +
     "B (student's English rewrite):\n" + attempt + "\n\n" +
     "Reply with ONLY a JSON object: {" + asks.join(", ") + "}";
-  const v = extractJSON(callLLM(cfg, prompt));
+  const v = extractJSON(callLLM(cfg, prompt, "refine"));
   return {
     hint: typeof v.hint === "string" ? v.hint : undefined,
     naturalHint: typeof v.naturalHint === "string" && v.naturalHint.trim() ? v.naturalHint.trim() : undefined

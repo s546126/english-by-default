@@ -904,3 +904,134 @@ test("gate.decide: 每一轮都给出准确性/地道性两个分数,放行时�
     ["please refactor this function", 95, 55]
   ]);
 });
+
+// ---- 模型提供方(providers / models),用 fake-gateway 模拟 CLIProxyAPI 这类网关 ----
+const providers = require("../src/providers");
+const providerCli = require("../src/provider-cli");
+
+let gateway;
+let gatewayBase;
+test.before(async () => {
+  gateway = spawn(process.execPath, [path.join(__dirname, "fake-gateway.js")], { stdio: ["ignore", "pipe", "inherit"] });
+  const port = await new Promise((resolve, reject) => {
+    gateway.stdout.on("data", (d) => {
+      const m = String(d).match(/READY (\d+)/);
+      if (m) resolve(m[1]);
+    });
+    gateway.on("error", reject);
+  });
+  gatewayBase = `http://127.0.0.1:${port}`;
+});
+test.after(() => gateway && gateway.kill());
+
+function lastGatewayCall() {
+  const r = require("child_process").spawnSync("curl", ["-sS", `${gatewayBase}/_last`], { encoding: "utf8" });
+  return JSON.parse(r.stdout);
+}
+
+function providerCfg(extra) {
+  return {
+    judgeThreshold: 70,
+    llm: { provider: "cli", command: ["node", path.join(__dirname, "fake-llm.js")], timeoutMs: 10000 },
+    judge: { provider: "llm", naturalThreshold: 70 },
+    providers: {
+      proxy: { api: "chat", baseUrl: `${gatewayBase}/v1`, apiKeyEnv: "EBD_TEST_GATEWAY_KEY", headers: { "X-Ebd-Extra": "hi" } },
+      claudegw: { api: "messages", baseUrl: `${gatewayBase}/v1`, apiKey: "sk-test", defaultModel: "claude-sonnet-4-5" },
+      resp: { api: "responses", baseUrl: gatewayBase + "/v1/", auth: "bearer", apiKey: "sk-test", defaultModel: "gpt-5-codex" }
+    },
+    models: {},
+    ...extra
+  };
+}
+
+test("providers.resolveTarget: 没配 providers 时用旧版 llm;用途没绑跟随 default;refine 先跟随 judge", () => {
+  const legacy = providers.resolveTarget({ llm: { provider: "openai", model: null } }, "judge");
+  assert.equal(legacy.conn.api, "chat");
+  assert.equal(legacy.model, "gpt-4o-mini");
+  assert.equal(legacy.via, "llm");
+  const cfg = providerCfg({ models: { default: { provider: "proxy", model: "gemini-2.5-flash" }, judge: { provider: "claudegw" } } });
+  assert.deepEqual([providers.resolveTarget(cfg, "translate").name, providers.resolveTarget(cfg, "translate").model], ["proxy", "gemini-2.5-flash"]);
+  assert.deepEqual([providers.resolveTarget(cfg, "judge").name, providers.resolveTarget(cfg, "judge").model], ["claudegw", "claude-sonnet-4-5"]);
+  const refine = providers.resolveTarget(cfg, "refine");
+  assert.equal(refine.name, "claudegw");
+  assert.equal(refine.via, "judge");
+  assert.throws(() => providers.resolveTarget(providerCfg({ models: { default: { provider: "gone" } } }), "judge"), /"gone".*not found/);
+});
+
+test("providers.callConnection: chat / responses / messages 三种协议都能调,key、header、anthropic-version 都带上", () => {
+  process.env.EBD_TEST_GATEWAY_KEY = "sk-test";
+  const cfg = providerCfg();
+  const say = "Translate this: 你好";
+  assert.equal(providers.callConnection("proxy", cfg.providers.proxy, "gemini-2.5-flash", say, 5000), "Please refactor this function to be more readable");
+  assert.deepEqual(lastGatewayCall(), { api: "chat", auth: "bearer", model: "gemini-2.5-flash", extra: "hi" });
+  assert.equal(providers.callConnection("resp", cfg.providers.resp, "gpt-5-codex", say, 5000), "Please refactor this function to be more readable");
+  assert.equal(lastGatewayCall().api, "responses");
+  // messages 的 baseUrl 带不带 /v1 都行;thinking 块被跳过
+  assert.equal(providers.callConnection("claudegw", cfg.providers.claudegw, "claude-sonnet-4-5", say, 5000), "Please refactor this function to be more readable");
+  assert.deepEqual(lastGatewayCall(), { api: "messages", auth: "x-api-key", model: "claude-sonnet-4-5", extra: null, version: "2023-06-01" });
+  // 没模型时报清楚的错;key 错时把网关的错误带出来
+  assert.throws(() => providers.callConnection("proxy", cfg.providers.proxy, null, say, 5000), /no model for provider "proxy"/);
+  assert.throws(() => providers.callConnection("x", { api: "chat", baseUrl: `${gatewayBase}/v1`, apiKey: "wrong" }, "m", say, 5000), /invalid api key/);
+});
+
+test("providers.listModels: chat 走 {base}/models,messages 走 {root}/v1/models", () => {
+  process.env.EBD_TEST_GATEWAY_KEY = "sk-test";
+  const cfg = providerCfg();
+  assert.deepEqual(providers.listModels("proxy", cfg.providers.proxy, 5000), ["gemini-2.5-flash", "gpt-5-codex", "claude-sonnet-4-5"]);
+  assert.equal(providers.listModels("claudegw", cfg.providers.claudegw, 5000).length, 3);
+  assert.throws(() => providers.listModels("c", { api: "cli", command: ["claude"] }, 5000), /no model list/);
+});
+
+test("provider-cli: 用预设加 CLIProxyAPI,第一个成为默认;正在用的不能直接删;model 绑定和 --follow", () => {
+  const cfg = { llm: { provider: "cli", command: ["claude"], timeoutMs: 5000 }, providers: {}, models: {} };
+  const r = providerCli.cmdProvider(cfg, ["add", "cliproxy", "--preset", "cliproxyapi", "--model", "gemini-2.5-flash", "--header", "X-Team: a"]);
+  assert.equal(r.changed, true);
+  assert.deepEqual(cfg.providers.cliproxy, { api: "chat", baseUrl: "http://127.0.0.1:8317/v1", apiKeyEnv: "CLIPROXY_API_KEY", defaultModel: "gemini-2.5-flash", headers: { "X-Team": "a" } });
+  assert.deepEqual(cfg.models.default, { provider: "cliproxy", model: "gemini-2.5-flash" });
+  providerCli.cmdProvider(cfg, ["add", "local", "--preset", "claude-cli"]);
+  assert.deepEqual(cfg.models.default, { provider: "cliproxy", model: "gemini-2.5-flash" }, "已有默认时不覆盖");
+  providerCli.cmdModel(cfg, ["judge", "local", "sonnet"]);
+  assert.deepEqual(cfg.models.judge, { provider: "local", model: "sonnet" });
+  assert.throws(() => providerCli.cmdProvider(cfg, ["rm", "local"]), /正被 judge 使用/);
+  const listing = providerCli.cmdModel(cfg, []).lines.join("\n");
+  assert.match(listing, /judge\s+local \/ sonnet/);
+  assert.match(listing, /refine\s+跟随 judge → local \/ sonnet/);
+  assert.match(listing, /translate\s+跟随 default → cliproxy \/ gemini-2.5-flash/);
+  providerCli.cmdModel(cfg, ["judge", "--follow"]);
+  assert.equal(cfg.models.judge, undefined);
+  providerCli.cmdProvider(cfg, ["rm", "cliproxy", "--force"]);
+  assert.equal(cfg.models.default, undefined);
+  assert.throws(() => providerCli.cmdModel(cfg, ["judge", "nope"]), /没有提供方 nope/);
+  assert.throws(() => providerCli.cmdModel(cfg, ["typo", "local"]), /未知用途/);
+  assert.throws(() => providerCli.cmdProvider(cfg, ["add", "x", "--api", "chat"]), /--base-url is required/);
+  assert.throws(() => providerCli.cmdProvider(cfg, ["add", "openai", "--preset", "openai"]), /保留名/);
+});
+
+test("provider-cli test: 一次真实调用并报告延迟", () => {
+  process.env.EBD_TEST_GATEWAY_KEY = "sk-test";
+  const cfg = providerCfg();
+  let t = 1000;
+  const r = providerCli.cmdProvider(cfg, ["test", "claudegw"], { now: () => (t += 42) });
+  assert.match(r.lines[0], /✅ claudegw \/ claude-sonnet-4-5 可用,42ms/);
+});
+
+test("provider-cli test: 提供方没有默认模型时用绑定里的模型", () => {
+  process.env.EBD_TEST_GATEWAY_KEY = "sk-test";
+  const cfg = providerCfg({ models: { default: { provider: "proxy", model: "gpt-5-codex" } } });
+  const r = providerCli.cmdProvider(cfg, ["test", "proxy"]);
+  assert.match(r.lines[0], /✅ proxy \/ gpt-5-codex 可用/);
+  assert.equal(lastGatewayCall().model, "gpt-5-codex");
+});
+
+test("gate 端到端: 判定走 models.judge 绑定的网关,翻译仍走 default", () => {
+  process.env.EBD_TEST_GATEWAY_KEY = "sk-test";
+  const { decide } = require("../src/gate");
+  const cfg = providerCfg({
+    mode: "block", stopwords: [], giveupWords: ["giveup"], cancelWords: ["cancel"], queueSize: 100,
+    models: { judge: { provider: "proxy", model: "gemini-2.5-flash" } }
+  });
+  decide(cfg, "prov-1", "帮我重构这个函数", "test");
+  const r = decide(cfg, "prov-1", "please refactor this function", "test");
+  assert.equal(r.action, "allow");
+  assert.equal(lastGatewayCall().model, "gemini-2.5-flash");
+});

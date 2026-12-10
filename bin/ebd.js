@@ -38,8 +38,14 @@ const HELP = `ebd — English by Default
                                  用标注用例评测语义判官: 准确率 / 误放行 / 误拦截 / 延迟
 
   ebd stopwords list|add <w>|rm <w>   紧急词管理 (命中即跳过阻断)
-  ebd provider [cli|openai|anthropic] [--key K] [--key-env NAME] [--base-url URL] [--model M]
-                                 查看/配置 LLM 后端 (默认 cli,走本机 claude 命令)
+  ebd provider                  查看模型提供方和各用途用的模型
+  ebd provider presets          内置预设: claude-cli / cliproxyapi / openai / anthropic / openrouter / deepseek / ollama
+  ebd provider add <名字> --preset <预设> [--model M] [--key-env NAME]
+  ebd provider add <名字> --api chat|responses|messages|cli --base-url URL [--key-env NAME] [--header 'K: V'] [--model M]
+  ebd provider models <名字> [--save]   拉取模型列表        ebd provider test <名字> [--model M]   连通测试
+  ebd provider rm <名字> [--force]
+  ebd model [<用途> <提供方> [模型] | <用途> --follow]
+                                 用途: default / translate / judge / refine / review,没设的跟随 default
   ebd judge [llm|systemone] [--base-url URL] [--model M] [--key K] [--key-env NAME] [--threshold P]
                                  查看/配置语义判官 (默认 llm;systemone = Jev 云端或本机 Ollaya)
   ebd config                    打印配置路径与内容 (key 会打码)
@@ -56,6 +62,10 @@ function redactConfig(cfg) {
   const copy = JSON.parse(JSON.stringify(cfg));
   if (copy.llm) copy.llm.apiKey = maskKey(copy.llm.apiKey);
   if (copy.judge) copy.judge.apiKey = maskKey(copy.judge.apiKey);
+  for (const conn of Object.values(copy.providers || {})) {
+    if (conn.apiKey) conn.apiKey = maskKey(conn.apiKey);
+    if (conn.headers) for (const k of Object.keys(conn.headers)) conn.headers[k] = "***";
+  }
   return copy;
 }
 
@@ -304,11 +314,24 @@ async function main() {
       console.log("紧急词: " + cfg.stopwords.join(", "));
       break;
     }
-    case "provider": {
-      const [name, ...flags] = rest;
-      if (name && !["cli", "openai", "anthropic"].includes(name)) {
-        console.log("provider 只能是 cli | openai | anthropic");
+    case "provider":
+    case "model": {
+      const pc = require("../src/provider-cli");
+      // 旧写法 ebd provider cli|openai|anthropic [...] 继续改旧版 llm 配置
+      if (!(cmd === "provider" && pc.LEGACY.includes(rest[0]))) {
+        try {
+          const r = cmd === "provider" ? pc.cmdProvider(cfg, rest) : pc.cmdModel(cfg, rest);
+          if (r.changed) saveConfig(cfg);
+          console.log(r.lines.join("\n"));
+        } catch (e) {
+          console.log(`❌ ${e.message}`);
+          process.exitCode = 1;
+        }
         break;
+      }
+      const [name, ...flags] = rest;
+      if (cfg.models && cfg.models.default && cfg.models.default.provider) {
+        console.log(`⚠️ 这是旧版 llm 配置;models.default 已绑定到 ${cfg.models.default.provider},旧配置只在所有用途都没绑定时才生效。用 ebd model 查看/修改。`);
       }
       let changed = false;
       if (name) { cfg.llm.provider = name; changed = true; }
