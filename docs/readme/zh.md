@@ -130,6 +130,29 @@ ebd judge llm                                                      # 改回默�
 - 出错、没配 key 或超时(`judge.timeoutMs`,默认 3000)都会自动退回 LLM 判定,开了也不会比原来更容易卡住。
 - 不同模型、不同语言的准确率差别很大,换之前先测:`ebd eval --judge llm,systemone` 会跑 `test/eval/cases.json` 里 60 条多语言标注用例,报告准确率、误放行、误拦截和 P50/P95 延迟。加 `--model kev` 等可以不改配置直接对比本机其他模型,`--lang zh` 只测一种语言。
 
+#### 快模型预设(Apple Neural Engine / Jev 类)
+
+`ebd judge presets` 列出内置预设,`--preset` 一次填好地址、模型、问题长度和超时:
+
+| 预设 | 服务 | 说明 |
+| --- | --- | --- |
+| `laya-coreml-ane` | 本机 `laya-coreml-serve`,模型 `ane` | Apple Neural Engine,约 5 ms/次;96 token 上限,自动用短问题 |
+| `laya-coreml` | 本机 `laya-coreml-serve`,模型 `multilingual` | Core ML CPU+GPU,1024 token,通用首选 |
+| `ollaya` | 本机 Ollaya `:11435` | |
+| `jev` | TypeSafe 云端 | 原文和重写会发给 TypeSafe |
+
+在 Apple Silicon(macOS 15+,Python 3.11–3.13)上跑 ANE 版:
+
+```bash
+pip install laya-coreml
+LAYA_EXTRA_MODELS='{"ane":"aac6fef/laya-multilingual-coreml-ane"}' laya-coreml-serve   # 监听 :8000
+ebd judge systemone --preset laya-coreml-ane
+ebd eval --judge llm,systemone --preset laya-coreml-ane   # 先对比准确率和延迟,预设只对这次评测生效
+```
+
+- ANE 版把问题、选项和原文一起限制在 96 token 内,超长的部分会被服务端截掉并在 `usage` 里报告。ebd 检测到截断时,这一轮自动改用 LLM 判(`judge.onTruncate`,默认 `fallback`;设为 `keep` 则照用截断后的分数)。`ebd eval` 会列出被截断的用例数。
+- `--questions compact|full` 可单独切换短问题/完整问题;`--on-truncate`、`--timeout-ms` 同理。
+
 ## 使用方法
 
 ```bash

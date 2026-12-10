@@ -1035,3 +1035,73 @@ test("gate 端到端: 判定走 models.judge 绑定的网关,翻译仍走 defaul
   assert.equal(r.action, "allow");
   assert.equal(lastGatewayCall().model, "gemini-2.5-flash");
 });
+
+// ---- 快速判官:ANE 版 Laya 的 96 token 上限 ----
+function lastSystemoneRequest() {
+  const r = require("child_process").spawnSync("curl", ["-sS", `${fakeBase}/_last`], { encoding: "utf8" });
+  return JSON.parse(r.stdout);
+}
+
+test("judge.truncationOf: 读 laya-coreml 在 usage 里报的截断", () => {
+  assert.equal(judge.truncationOf({ usage: { state_tokens_dropped: 74, truncated: true } }), 74);
+  assert.equal(judge.truncationOf({ usage: { truncated: true } }), 1);
+  assert.equal(judge.truncationOf({ usage: { truncated: 2 } }), 1);
+  assert.equal(judge.truncationOf({ usage: { truncated: false, state_tokens_dropped: 0 } }), 0);
+  assert.equal(judge.truncationOf({ usage: { state_tokens_dropped: true } }), 0, "布尔不算 token 数");
+  assert.equal(judge.truncationOf({ usage: { input_tokens: 42 } }), 0);
+  assert.equal(judge.truncationOf({}), 0);
+});
+
+test("judge: questions=compact 时发短问题(给 96 token 的 ANE 模型留位置)", () => {
+  judge.systemoneVerdict(systemoneCfg({ questions: "compact" }), "帮我重构", "refactor this");
+  const sent = lastSystemoneRequest().questions;
+  assert.deepEqual(sent, judge.QUESTIONS_COMPACT);
+  assert.ok(sent.equivalent.instructions.length < 60);
+  judge.systemoneVerdict(systemoneCfg(), "帮我重构", "refactor this");
+  assert.ok(lastSystemoneRequest().questions.equivalent.instructions.length > 150, "默认仍是完整问题");
+});
+
+test("judge: 输入被截断的那轮改用 llm 判;onTruncate=keep 时照用决策模型", () => {
+  const cut = judge.judgeRewrite(systemoneCfg(), "LONGSTATE 帮我重构这个函数", "refactor this function");
+  assert.equal(cut.via, "llm-fallback");
+  assert.equal(cut.fallback, "truncated");
+  assert.equal(cut.score, 95, "分数来自 llm 判官");
+  const kept = judge.judgeRewrite(systemoneCfg({ onTruncate: "keep" }), "LONGSTATE 帮我重构这个函数", "refactor this function");
+  assert.equal(kept.via, "systemone");
+  assert.equal(kept.truncated, 74);
+  const ok = judge.judgeRewrite(systemoneCfg(), "帮我重构", "refactor this");
+  assert.equal(ok.via, "systemone");
+  assert.equal(ok.truncated, 0);
+  const broken = judge.judgeRewrite(systemoneCfg({ model: "BROKEN" }), "帮我重构", "refactor this");
+  assert.equal(broken.fallback, "error");
+});
+
+test("eval: 统计被截断的条数;--preset / --questions 只对这次评测生效", () => {
+  const { summarize, run } = require("../src/eval");
+  const s = summarize([
+    { id: "a", expected: true, passed: true, ms: 5, truncated: 0 },
+    { id: "b", expected: false, passed: true, ms: 6, truncated: 30 }
+  ]);
+  assert.deepEqual(s.truncated, ["b"]);
+  const casesFile = path.join(TMP_HOME, "ane-cases.json");
+  fs.writeFileSync(casesFile, JSON.stringify([
+    { id: "short", lang: "zh", original: "帮我重构", rewrite: "refactor this", equivalent: true },
+    { id: "long", lang: "zh", original: "LONGSTATE 帮我重构这个很长的函数", rewrite: "refactor this long function", equivalent: true }
+  ]));
+  const cfg = systemoneCfg();
+  const logs = [];
+  const orig = console.log;
+  console.log = (x) => logs.push(String(x));
+  try {
+    run(cfg, ["--judge", "systemone", "--cases", casesFile, "--preset", "laya-coreml-ane", "--base-url", fakeBase, "--json"]);
+  } finally {
+    console.log = orig;
+  }
+  const report = JSON.parse(logs.join("\n"));
+  assert.deepEqual(report.systemone.summary.truncated, ["long"]);
+  const sent = lastSystemoneRequest();
+  assert.equal(sent.model, "ane");
+  assert.deepEqual(sent.questions, judge.QUESTIONS_COMPACT);
+  assert.equal(cfg.judge.model, "laya", "不写回配置");
+  assert.throws(() => run(cfg, ["--preset", "nope"]), /unknown preset/);
+});

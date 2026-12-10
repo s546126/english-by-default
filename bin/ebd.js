@@ -7,7 +7,7 @@ const { spawnSync } = require("child_process");
 const { HOME, HOOK_TIMEOUT_SEC, loadConfig, saveConfig } = require("../src/config");
 const { isNonEnglish, hasStopword, isGiveup } = require("../src/detect");
 const { translate, roundScores } = require("../src/llm");
-const { judgeRewrite, DEFAULT_BASE_URL, DEFAULT_MODEL } = require("../src/judge");
+const { judgeRewrite, DEFAULT_BASE_URL, DEFAULT_MODEL, JUDGE_PRESETS } = require("../src/judge");
 const { appendTurn } = require("../src/turns");
 const { judgePassed, scoresText } = require("../src/gate");
 const { createRl, StdinClosed, askQuestion } = require("../src/tty");
@@ -34,7 +34,7 @@ const HELP = `ebd — English by Default
   ebd quiz [n]                  随机抽查 n 条 (默认 5)
   ebd review                    艾宾浩斯复习 (只复习到期条目)
   ebd feynman                   费曼学习法:用简单英语讲给初学者听
-  ebd eval [--judge llm,systemone] [--model M] [--lang zh] [--limit n] [--cases file] [--json]
+  ebd eval [--judge llm,systemone] [--preset P] [--model M] [--questions full|compact] [--lang zh] [--limit n] [--json]
                                  用标注用例评测语义判官: 准确率 / 误放行 / 误拦截 / 延迟
 
   ebd stopwords list|add <w>|rm <w>   紧急词管理 (命中即跳过阻断)
@@ -46,8 +46,10 @@ const HELP = `ebd — English by Default
   ebd provider rm <名字> [--force]
   ebd model [<用途> <提供方> [模型] | <用途> --follow]
                                  用途: default / translate / judge / refine / review,没设的跟随 default
-  ebd judge [llm|systemone] [--base-url URL] [--model M] [--key K] [--key-env NAME] [--threshold P]
-                                 查看/配置语义判官 (默认 llm;systemone = Jev 云端或本机 Ollaya)
+  ebd judge [llm|systemone] [--preset P] [--base-url URL] [--model M] [--key-env NAME] [--threshold P]
+            [--questions full|compact] [--on-truncate fallback|keep] [--timeout-ms N]
+                                 查看/配置语义判官 (默认 llm;systemone = 决策模型: Jev / Ollaya / laya-coreml / ANE)
+  ebd judge presets             快速判官预设: jev / ollaya / laya-coreml / laya-coreml-ane
   ebd config                    打印配置路径与内容 (key 会打码)
 `;
 
@@ -358,8 +360,16 @@ async function main() {
     }
     case "judge": {
       const [name, ...flags] = rest;
+      if (name === "presets") {
+        console.log("快速判官预设(ebd judge systemone --preset <名字>):");
+        for (const [k, v] of Object.entries(JUDGE_PRESETS)) {
+          console.log(`  ${k.padEnd(16)} ${v.baseUrl}  model=${v.model}  questions=${v.questions}  timeout=${v.timeoutMs}ms`);
+          console.log(`  ${"".padEnd(16)} ${v.note}`);
+        }
+        break;
+      }
       if (name && !["llm", "systemone"].includes(name)) {
-        console.log("judge 只能是 llm | systemone");
+        console.log("judge 只能是 llm | systemone | presets");
         break;
       }
       const j = cfg.judge;
@@ -367,7 +377,26 @@ async function main() {
       if (name) { j.provider = name; changed = true; }
       for (let i = 0; i < flags.length; i++) {
         const val = flags[i + 1];
-        if (flags[i] === "--key") { j.apiKey = val; i++; changed = true; }
+        if (flags[i] === "--preset") {
+          const p = JUDGE_PRESETS[val];
+          if (!p) { console.log(`没有预设 ${val}。可用: ${Object.keys(JUDGE_PRESETS).join(", ")}`); return; }
+          Object.assign(j, { baseUrl: p.baseUrl, model: p.model, questions: p.questions, timeoutMs: p.timeoutMs });
+          i++; changed = true;
+        }
+        else if (flags[i] === "--questions") {
+          if (!["full", "compact"].includes(val)) { console.log("--questions 只能是 full | compact"); return; }
+          j.questions = val; i++; changed = true;
+        }
+        else if (flags[i] === "--on-truncate") {
+          if (!["fallback", "keep"].includes(val)) { console.log("--on-truncate 只能是 fallback | keep"); return; }
+          j.onTruncate = val; i++; changed = true;
+        }
+        else if (flags[i] === "--timeout-ms") {
+          const n = parseInt(val, 10);
+          if (!(n > 0)) { console.log("--timeout-ms 要是正整数"); return; }
+          j.timeoutMs = n; i++; changed = true;
+        }
+        else if (flags[i] === "--key") { j.apiKey = val; i++; changed = true; }
         else if (flags[i] === "--key-env") { j.apiKeyEnv = val; i++; changed = true; }
         else if (flags[i] === "--base-url") { j.baseUrl = val; i++; changed = true; }
         else if (flags[i] === "--model") { j.model = val; i++; changed = true; }
@@ -382,7 +411,7 @@ async function main() {
       if (j.provider === "systemone") {
         console.log(`  baseUrl: ${j.baseUrl || DEFAULT_BASE_URL + " (Jev 云端)"}`);
         console.log(`  model: ${j.model || DEFAULT_MODEL}`);
-        console.log(`  threshold: ${j.threshold}  timeoutMs: ${j.timeoutMs}  hintFromLLM: ${j.hintFromLLM}`);
+        console.log(`  threshold: ${j.threshold}  timeoutMs: ${j.timeoutMs}  questions: ${j.questions}  onTruncate: ${j.onTruncate}`);
         console.log(`  apiKey: ${j.apiKeyEnv ? "读环境变量 " + j.apiKeyEnv : (maskKey(j.apiKey) || "(未设置,回退到 TYPESAFE_API_KEY)")}`);
         console.log("  出错/超时自动回退 llm 判定。先用 `ebd eval --judge llm,systemone` 对比再启用。");
       }

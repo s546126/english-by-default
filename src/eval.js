@@ -4,7 +4,7 @@
 const fs = require("fs");
 const path = require("path");
 const { judgeEquivalence } = require("./llm");
-const { systemoneVerdict } = require("./judge");
+const { systemoneVerdict, JUDGE_PRESETS } = require("./judge");
 const { judgePassed } = require("./gate");
 
 const DEFAULT_CASES = path.join(__dirname, "..", "test", "eval", "cases.json");
@@ -52,6 +52,8 @@ function summarize(results) {
     accuracy: judged.length ? correct / judged.length : null,
     falsePass: falsePass.map((r) => r.id),
     falseBlock: falseBlock.map((r) => r.id),
+    // 决策模型的输入被截断的条数(ANE 的 96 token 上限):这些在 ebd 实际使用时会改用 llm 判
+    truncated: results.filter((r) => r.truncated > 0).map((r) => r.id),
     p50Ms: percentile(ms, 50),
     p95Ms: percentile(ms, 95)
   };
@@ -66,15 +68,17 @@ function runJudge(cfg, judgeName, cases, onProgress) {
     let passed = null;
     let score = null;
     let error = null;
+    let truncated = 0;
     try {
       const v = judge(cfg, c.original, c.rewrite);
       passed = judgePassed(cfg, v);
       score = v.score;
+      truncated = v.truncated || 0;
     } catch (e) {
       error = e.message;
     }
     const ms = Number(process.hrtime.bigint() - start) / 1e6;
-    const r = { id: c.id, expected: c.equivalent, passed, score, ms, error };
+    const r = { id: c.id, expected: c.equivalent, passed, score, ms, error, truncated };
     results.push(r);
     if (onProgress) onProgress(r, results.length, cases.length);
   }
@@ -90,12 +94,14 @@ function fmtMs(x) {
 }
 
 function parseArgs(argv) {
-  const opts = { cases: DEFAULT_CASES, judges: ["llm"], limit: 0, lang: null, json: false, model: null, baseUrl: null };
+  const opts = { cases: DEFAULT_CASES, judges: ["llm"], limit: 0, lang: null, json: false, model: null, baseUrl: null, preset: null, questions: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--cases") opts.cases = argv[++i];
     else if (a === "--model") opts.model = argv[++i];       // 只对 systemone 判官生效,不写回配置
     else if (a === "--base-url") opts.baseUrl = argv[++i];
+    else if (a === "--preset") opts.preset = argv[++i];
+    else if (a === "--questions") opts.questions = argv[++i];
     else if (a === "--judge") opts.judges = String(argv[++i] || "").split(",").filter(Boolean);
     else if (a === "--limit") opts.limit = parseInt(argv[++i], 10) || 0;
     else if (a === "--lang") opts.lang = argv[++i];
@@ -105,11 +111,16 @@ function parseArgs(argv) {
   return opts;
 }
 
-// ebd eval [--cases file] [--judge llm[,systemone]] [--model M] [--base-url URL] [--lang zh] [--limit n] [--json]
+// ebd eval [--cases file] [--judge llm[,systemone]] [--preset P] [--model M] [--base-url URL] [--questions full|compact] [--lang zh] [--limit n] [--json]
 function run(cfg, argv) {
   const opts = parseArgs(argv);
-  if (opts.model || opts.baseUrl) {
-    cfg = { ...cfg, judge: { ...cfg.judge, ...(opts.model && { model: opts.model }), ...(opts.baseUrl && { baseUrl: opts.baseUrl }) } };
+  // 这些都只对 systemone 判官这一次评测生效,不写回配置
+  if (opts.preset && !JUDGE_PRESETS[opts.preset]) throw new Error(`unknown preset "${opts.preset}", available: ${Object.keys(JUDGE_PRESETS).join(", ")}`);
+  if (opts.questions && !["full", "compact"].includes(opts.questions)) throw new Error("--questions must be full or compact");
+  if (opts.preset || opts.model || opts.baseUrl || opts.questions) {
+    const { note, ...preset } = opts.preset ? JUDGE_PRESETS[opts.preset] : {};
+    cfg = { ...cfg, judge: { ...cfg.judge, ...preset,
+      ...(opts.model && { model: opts.model }), ...(opts.baseUrl && { baseUrl: opts.baseUrl }), ...(opts.questions && { questions: opts.questions }) } };
   }
   let cases = loadCases(opts.cases);
   if (opts.lang) cases = cases.filter((c) => c.lang === opts.lang);
@@ -137,6 +148,7 @@ function run(cfg, argv) {
     );
     if (s.falsePass.length) console.log(`  误放行: ${s.falsePass.join(", ")}`);
     if (s.falseBlock.length) console.log(`  误拦截: ${s.falseBlock.join(", ")}`);
+    if (s.truncated.length) console.log(`  输入被截断 ${s.truncated.length} 条(实际使用时这些轮会改用 llm 判): ${s.truncated.join(", ")}`);
   }
 }
 
