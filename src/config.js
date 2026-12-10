@@ -43,6 +43,8 @@ const DEFAULTS = {
     hintFromLLM: true, // 第二阶段:判不一致时调 llm 生成"缺了什么"的提示(决策模型不生成文字)
     naturalFromLLM: true, // 第二阶段:地道性没过线时调 llm 给更地道的说法
     naturalThreshold: 70, // 地道性分数 >= 这个值算地道,不再给改写建议
+    questions: "full", // full | compact(给 96 token 的 ANE 模型用的短问题)
+    onTruncate: "fallback", // 服务端截断了输入时:fallback 改用 llm 判 | keep 照用决策模型的结果
     timeoutMs: 3000    // 超时/出错就回退到 llm 判定
   }
 };

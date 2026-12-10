@@ -29,6 +29,29 @@ const QUESTIONS = {
   }
 };
 
+// ANE 版 Laya(laya-coreml 的 -ane bundle)一次只读 96 个 token,问题 + 原文 + 重写
+// 一起算;问题越长,留给原文和重写的越少。compact 只留最核心的判断。
+const COMPACT_QUESTIONS = {
+  equivalent: { type: "noul", instructions: "english_rewrite asks for the same thing as original." },
+  natural: { type: "noul", instructions: "english_rewrite is natural English." }
+};
+
+function questionsFor(judgeCfg) {
+  return judgeCfg.questions === "compact" ? COMPACT_QUESTIONS : QUESTIONS;
+}
+
+// 快速判官的预设:ebd judge systemone --preset <名字>
+const JUDGE_PRESETS = {
+  jev: { baseUrl: "https://api.typesafe.ai", model: "jev-latest", questions: "full", timeoutMs: 3000,
+    note: "TypeSafe Jev 云端(原文和重写会发给 TypeSafe),key 读 TYPESAFE_API_KEY;几百毫秒" },
+  ollaya: { baseUrl: "http://127.0.0.1:11435", model: "laya:multilingual", questions: "full", timeoutMs: 1500,
+    note: "本机 Ollaya(Ollama 式的决策模型服务)" },
+  "laya-coreml": { baseUrl: "http://127.0.0.1:8000", model: "multilingual", questions: "full", timeoutMs: 1500,
+    note: "Apple Silicon 本机 laya-coreml-serve(Core ML,CPU+GPU,1024 token)" },
+  "laya-coreml-ane": { baseUrl: "http://127.0.0.1:8000", model: "ane", questions: "compact", timeoutMs: 1000,
+    note: "Apple Neural Engine 版(约 5 ms/次,96 token 上限):启动服务时注册 LAYA_EXTRA_MODELS='{\"ane\":\"aac6fef/laya-multilingual-coreml-ane\"}';超长被截断的那轮自动改用 LLM 判" }
+};
+
 function resolveJudgeKey(judgeCfg) {
   if (judgeCfg.apiKeyEnv && process.env[judgeCfg.apiKeyEnv]) return process.env[judgeCfg.apiKeyEnv];
   if (judgeCfg.apiKey) return judgeCfg.apiKey;
@@ -44,6 +67,16 @@ function extractNoul(json, id) {
   return a.noul;
 }
 
+// 服务端截断了输入时(laya-coreml 在 usage 里报 state_tokens_dropped / truncated),
+// 判定只看到了半句话。返回被丢掉的 token 数(不知道多少就是 1),没截断是 0。
+function truncationOf(json) {
+  const u = json && json.usage;
+  if (!u || typeof u !== "object") return 0;
+  const dropped = Number.isInteger(u.state_tokens_dropped) && u.state_tokens_dropped > 0 ? u.state_tokens_dropped : 0;
+  const flag = u.truncated === true || (Number.isInteger(u.truncated) && u.truncated > 0);
+  return dropped || (flag ? 1 : 0);
+}
+
 function systemoneVerdict(cfg, original, attempt) {
   const j = cfg.judge;
   const baseUrl = (j.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, "");
@@ -53,7 +86,7 @@ function systemoneVerdict(cfg, original, attempt) {
   const json = curlPostJSON(
     `${baseUrl}/v1/systemone`,
     headers,
-    { model: j.model || DEFAULT_MODEL, state: { original, english_rewrite: attempt }, questions: QUESTIONS },
+    { model: j.model || DEFAULT_MODEL, state: { original, english_rewrite: attempt }, questions: questionsFor(j) },
     j.timeoutMs
   );
   const p = extractNoul(json, "equivalent");
@@ -66,6 +99,7 @@ function systemoneVerdict(cfg, original, attempt) {
   } catch (_) { /* 地道度缺失不影响主判定 */ }
   return {
     via: "systemone",
+    truncated: truncationOf(json),
     model: json.model || j.model || DEFAULT_MODEL,
     equivalent: p >= j.threshold,
     score: Math.round(p * 100),
@@ -122,11 +156,17 @@ function judgeRewrite(cfg, original, attempt) {
 
   // 第一阶段:决策模型只打分
   let verdict;
+  let fallback = null;
   try {
     verdict = applyNaturalThreshold(cfg, systemoneVerdict(cfg, original, attempt));
+    // 输入被截断:决策模型只看到了一部分,这轮不信它(judge.onTruncate = "keep" 可以关掉)
+    if (verdict.truncated > 0 && j.onTruncate !== "keep") fallback = "truncated";
   } catch (_) {
-    // 决策模型挂了/超时/没 key:回退 llm 判定,和没开 systemone 时行为一致
-    return { ...applyNaturalThreshold(cfg, judgeEquivalence(cfg, original, attempt)), via: "llm-fallback", stage2: false };
+    fallback = "error";
+  }
+  if (fallback) {
+    // 决策模型挂了/超时/没 key/截断:回退 llm 判定,和没开 systemone 时行为一致
+    return { ...applyNaturalThreshold(cfg, judgeEquivalence(cfg, original, attempt)), via: "llm-fallback", fallback, stage2: false };
   }
   // 第二阶段:没过线的才生成
   const need = {
@@ -145,4 +185,4 @@ function judgeRewrite(cfg, original, attempt) {
   return verdict;
 }
 
-module.exports = { judgeRewrite, refine, applyNaturalThreshold, naturalThresholdOf, systemoneVerdict, extractNoul, resolveJudgeKey, QUESTIONS, DEFAULT_BASE_URL, DEFAULT_MODEL };
+module.exports = { judgeRewrite, truncationOf, questionsFor, QUESTIONS_COMPACT: COMPACT_QUESTIONS, JUDGE_PRESETS, refine, applyNaturalThreshold, naturalThresholdOf, systemoneVerdict, extractNoul, resolveJudgeKey, QUESTIONS, DEFAULT_BASE_URL, DEFAULT_MODEL };

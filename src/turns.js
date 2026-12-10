@@ -42,6 +42,7 @@ function appendTurn(turn) {
       hint: turn.hint || null,
       naturalHint: turn.naturalHint || null,
       via: turn.via || null,
+      fallback: turn.fallback || null,
       stage2: !!turn.stage2
     };
     fs.appendFileSync(file, JSON.stringify(row) + "\n", { mode: 0o600 });

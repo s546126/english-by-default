@@ -127,6 +127,29 @@ ebd judge llm                                                      # back to the
 - On any error, a missing key, or a timeout (`judge.timeoutMs`, default 3000), the judge falls back to the LLM, so enabling it never blocks you harder than before.
 - Accuracy varies a lot by model and language. Measure before switching: `ebd eval --judge llm,systemone` runs the 60 labeled multilingual cases in `test/eval/cases.json` and reports accuracy, false passes, false blocks and P50/P95 latency. Use `--model kev` (etc.) to compare local models without changing your config, and `--lang zh` to focus on one language.
 
+#### Fast presets (Apple Neural Engine / Jev-style)
+
+`ebd judge presets` lists the built-in presets; `--preset` sets the URL, model, question length and timeout in one go:
+
+| Preset | Server | Notes |
+| --- | --- | --- |
+| `laya-coreml-ane` | local `laya-coreml-serve`, model `ane` | Apple Neural Engine, ~5 ms per call; 96-token limit, uses compact questions |
+| `laya-coreml` | local `laya-coreml-serve`, model `multilingual` | Core ML CPU+GPU, 1024 tokens; the general default |
+| `ollaya` | local Ollaya on `:11435` | |
+| `jev` | TypeSafe hosted | sends the original and your rewrite to TypeSafe |
+
+Running the ANE model on Apple Silicon (macOS 15+, Python 3.11–3.13):
+
+```bash
+pip install laya-coreml
+LAYA_EXTRA_MODELS='{"ane":"aac6fef/laya-multilingual-coreml-ane"}' laya-coreml-serve   # listens on :8000
+ebd judge systemone --preset laya-coreml-ane
+ebd eval --judge llm,systemone --preset laya-coreml-ane   # compare accuracy and latency first; the preset applies to this run only
+```
+
+- The ANE model fits question, options and input into 96 tokens; the server truncates anything longer and reports it in `usage`. When ebd sees truncation, that round falls back to the LLM judge (`judge.onTruncate`, default `fallback`; `keep` uses the truncated score anyway). `ebd eval` reports how many cases were truncated.
+- `--questions compact|full`, `--on-truncate` and `--timeout-ms` can also be set on their own.
+
 ## Usage
 
 ```bash

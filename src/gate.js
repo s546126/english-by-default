@@ -176,7 +176,7 @@ function handlePending(cfg, sessionId, text, pending, source) {
   const round = { text: text.slice(0, 500), accuracy: scores.accuracy, naturalScore: scores.naturalScore, ts: Date.now() };
   const rounds = [...(Array.isArray(pending.rounds) ? pending.rounds : []), round];
   const passed = judgePassed(cfg, verdict);
-  appendTurn({ sessionId, original: pending.original, text, passed, ...scores, hint: verdict.hint, via: verdict.via, stage2: verdict.stage2, source });
+  appendTurn({ sessionId, original: pending.original, text, passed, ...scores, hint: verdict.hint, via: verdict.via, fallback: verdict.fallback, stage2: verdict.stage2, source });
 
   if (passed) {
     clearPending(sessionId);
