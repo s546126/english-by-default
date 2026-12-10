@@ -67,7 +67,13 @@ function enqueue(cfg, entry) {
       // 判定失败时都是 null,不是 false —— null 表示"未知/未判",false 才表示
       // "判过了、不地道"。用 !== undefined 而非 || 是因为 natural 合法取值包含 false。
       natural: entry.natural !== undefined ? entry.natural : null,
-      naturalHint: entry.naturalHint || null
+      naturalHint: entry.naturalHint || null,
+      // 最终那版英文的两个分数(0-100):准确性 = 意思保留得多完整,地道性 = 英文
+      // 像不像母语者写的。机器翻译(warn/log/giveup)和未判定的条目都是 null。
+      accuracy: Number.isFinite(entry.accuracy) ? entry.accuracy : null,
+      naturalScore: Number.isFinite(entry.naturalScore) ? entry.naturalScore : null,
+      // 拦截后每一轮英文重写的记录 [{text, accuracy, naturalScore, ts}],看进步用
+      rounds: Array.isArray(entry.rounds) && entry.rounds.length ? entry.rounds : undefined
     });
     // 超出上限时裁掉最旧的
     const cap = cfg.queueSize || 1000;
@@ -99,4 +105,10 @@ function dueEntries(entries) {
   return (entries || loadQueue()).filter((e) => e.nextReview <= now);
 }
 
-module.exports = { loadQueue, saveQueue, enqueue, updateEntry, scheduleAfterReview, dueEntries, INTERVALS };
+// 某个数值字段的平均分(四舍五入取整);没有任何有效值时返回 null
+function averageOf(entries, field) {
+  const vals = entries.map((e) => e[field]).filter((x) => Number.isFinite(x));
+  return vals.length ? Math.round(vals.reduce((s, x) => s + x, 0) / vals.length) : null;
+}
+
+module.exports = { averageOf, loadQueue, saveQueue, enqueue, updateEntry, scheduleAfterReview, dueEntries, INTERVALS };

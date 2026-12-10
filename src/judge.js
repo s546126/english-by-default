@@ -54,8 +54,11 @@ function systemoneVerdict(cfg, original, attempt) {
   );
   const p = extractNoul(json, "equivalent");
   let natural = null;
+  let naturalScore = null;
   try {
-    natural = extractNoul(json, "natural") >= 0.5;
+    const pn = extractNoul(json, "natural");
+    natural = pn >= 0.5;
+    naturalScore = Math.round(pn * 100);
   } catch (_) { /* 地道度缺失不影响主判定 */ }
   return {
     via: "systemone",
@@ -64,6 +67,7 @@ function systemoneVerdict(cfg, original, attempt) {
     score: Math.round(p * 100),
     hint: "",
     natural,
+    naturalScore,
     naturalHint: null
   };
 }
@@ -79,7 +83,7 @@ function hintOnly(cfg, original, attempt) {
   return typeof v.hint === "string" ? v.hint : "";
 }
 
-// 返回形状与 judgeEquivalence 一致:{ equivalent, score, hint, natural, naturalHint },
+// 返回形状与 judgeEquivalence 一致:{ equivalent, score, hint, natural, naturalScore, naturalHint },
 // systemone 路径额外带 via/model。llm 判定失败时照常抛错,由调用方 fail-open。
 function judgeRewrite(cfg, original, attempt) {
   const j = cfg.judge || {};

@@ -29,6 +29,10 @@ out=$(hook '{"session_id":"s1","prompt":"please refactor this function"}')
 echo "$out" | grep -q '"decision":"block"' && fail "语义一致应放行: $out"
 grep -q '"mode":"rewrite"' "$EBD_HOME/queue.jsonl" || fail "重写成功应入队"
 grep '"mode":"rewrite"' "$EBD_HOME/queue.jsonl" | grep -q '"natural":false' || fail "重写入队应带上判定一并返回的地道度"
+grep '"mode":"rewrite"' "$EBD_HOME/queue.jsonl" | grep -q '"accuracy":95,"naturalScore":55' || fail "重写入队应带上准确性/地道性两个分数"
+grep '"mode":"rewrite"' "$EBD_HOME/queue.jsonl" | grep -q '"rounds":\[{"text":"FAILWORD' || fail "重写入队应带上每一轮的记录(含失败的那轮)"
+echo "$out" | grep -q '准确性 95 · 地道性 55' || fail "放行消息应显示两个分数: $out"
+echo "$out" | grep -q '更地道的说法: Please refactor this function.' || fail "不够地道时应给出更地道的说法: $out"
 
 # 4. giveup 流程:阻断后放弃 → 给英文并放行
 hook '{"session_id":"s2","prompt":"帮我写一个排序算法"}' > /dev/null
@@ -107,6 +111,6 @@ echo "$out" | grep -q '"decision":"block"' || fail "systemone 判不一致应继
 echo "$out" | grep -q '漏了测试的要求' || fail "systemone 判不一致应带 llm 生成的提示: $out"
 out=$(hook '{"session_id":"s6","prompt":"refactor this function and add tests"}')
 echo "$out" | grep -q '"decision":"block"' && fail "systemone 判一致应放行: $out"
-echo "$out" | grep -q 'score 93' || fail "放行消息应显示 systemone 的分数: $out"
+echo "$out" | grep -q '准确性 93 · 地道性 81' || fail "放行消息应显示 systemone 的两个分数: $out"
 
 echo "ALL SMOKE TESTS PASSED"

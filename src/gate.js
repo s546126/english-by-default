@@ -1,10 +1,16 @@
 // 核心闸门:hook 和 CLI 包装器共用的决策逻辑
 const { isNonEnglish, hasStopword, isGiveup, isCancel, detectLanguage } = require("./detect");
-const { translate, naturalnessOf } = require("./llm");
+const { translate, roundScores } = require("./llm");
 const { judgeRewrite } = require("./judge");
 const { enqueue } = require("./queue");
 const { getPending, setPending, clearPending } = require("./state");
 const { t } = require("./i18n");
+
+// 两个分数的展示:未判(null)显示成 "-"
+function scoresText(lang, scores) {
+  const f = (x) => (x === null || x === undefined ? "-" : x);
+  return t(lang, "scores", { accuracy: f(scores.accuracy), natural: f(scores.naturalScore) });
+}
 
 // verdict 来自 LLM 输出的裸 JSON.parse,没有 schema 校验:如果 equivalent
 // 被判定模型序列化成字符串 "false" 而不是布尔值 false,JS 里非空字符串是
@@ -129,7 +135,7 @@ function handlePending(cfg, sessionId, text, pending, source) {
       english = translate(cfg, pending.original);
     } catch (_) { /* fail-open */ }
     clearPending(sessionId);
-    enqueue(cfg, { original: pending.original, english, mode: "giveup", source });
+    enqueue(cfg, { original: pending.original, english, mode: "giveup", source, rounds: pending.rounds });
     if (!english) {
       return { action: "allow", systemMessage: t(lang, "giveupTranslateFailed") };
     }
@@ -160,24 +166,31 @@ function handlePending(cfg, sessionId, text, pending, source) {
     // LLM 挂了不挡路;也不再追加地道度判定 —— 服务刚挂过,再调一次大概率
     // 又要白等一个完整超时,才能放行用户。
     clearPending(sessionId);
-    enqueue(cfg, { original: pending.original, english: text, mode: "unverified", source });
+    enqueue(cfg, { original: pending.original, english: text, mode: "unverified", source, rounds: pending.rounds });
     return { action: "allow", systemMessage: t(lang, "judgeServiceDown") };
   }
 
+  // 每一轮都评两个分:准确性(意思对不对)和地道性(英文像不像母语者写的)
+  const scores = roundScores(verdict);
+  const round = { text: text.slice(0, 500), accuracy: scores.accuracy, naturalScore: scores.naturalScore, ts: Date.now() };
+  const rounds = [...(Array.isArray(pending.rounds) ? pending.rounds : []), round];
+
   if (judgePassed(cfg, verdict)) {
     clearPending(sessionId);
-    enqueue(cfg, { original: pending.original, english: text, mode: "rewrite", source, ...naturalnessOf(verdict) });
+    enqueue(cfg, { original: pending.original, english: text, mode: "rewrite", source, ...scores, rounds });
+    // 意思对了但不够地道:顺带给出更地道的说法(这时给出改写不会泄露答案)
+    const tip = scores.natural === false && scores.naturalHint ? "\n" + t(lang, "naturalTip", { hint: scores.naturalHint }) : "";
     return {
       action: "allow",
-      systemMessage: t(lang, "matchOk", { score: verdict.score })
+      systemMessage: t(lang, "matchOk", { scores: scoresText(lang, scores) }) + tip
     };
   }
 
-  setPending(sessionId, pending.original, lang);
+  setPending(sessionId, pending.original, lang, round);
   return {
     action: "block",
-    reason: t(lang, "mismatchPrefix", { score: verdict.score, hint: verdict.hint || t(lang, "hintFallback") })
+    reason: t(lang, "mismatchPrefix", { scores: scoresText(lang, scores), hint: verdict.hint || t(lang, "hintFallback") })
   };
 }
 
-module.exports = { decide, judgePassed, isCommandPassthrough };
+module.exports = { decide, judgePassed, isCommandPassthrough, scoresText };

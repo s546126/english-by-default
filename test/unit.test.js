@@ -303,8 +303,9 @@ test("i18n.t: 未知/空语言回退到 en", () => {
 });
 
 test("i18n.t: 支持 {var} 占位符替换", () => {
-  const msg = i18n.t("en", "matchOk", { score: 93 });
-  assert.equal(msg, "✅ english-by-default: Meaning matches (score 93). Pair logged to queue.");
+  const scores = i18n.t("en", "scores", { accuracy: 93, natural: 70 });
+  const msg = i18n.t("en", "matchOk", { scores });
+  assert.equal(msg, "✅ english-by-default: Meaning matches (accuracy 93 · naturalness 70). Pair logged to queue.");
 });
 
 test("i18n.t: 所有文档化语言(detectLanguage 可能返回的 8 种 + en 兜底)的每个 key 都能取到字符串,不抛异常", () => {
@@ -326,10 +327,13 @@ test("i18n.t: 所有文档化语言(detectLanguage 可能返回的 8 种 + en �
 // ---------------------------------------------------------------------------
 
 test("llm.naturalnessOf: 只认布尔 natural,缺失/类型不对都是 null(未判),空 hint 也是 null", () => {
-  assert.deepEqual(llm.naturalnessOf({ natural: true, naturalHint: "" }), { natural: true, naturalHint: null });
-  assert.deepEqual(llm.naturalnessOf({ natural: false, naturalHint: "say X" }), { natural: false, naturalHint: "say X" });
-  assert.deepEqual(llm.naturalnessOf({ natural: "false" }), { natural: null, naturalHint: null });
-  assert.deepEqual(llm.naturalnessOf(null), { natural: null, naturalHint: null });
+  assert.deepEqual(llm.naturalnessOf({ natural: true, naturalHint: "" }), { natural: true, naturalScore: null, naturalHint: null });
+  assert.deepEqual(llm.naturalnessOf({ natural: false, naturalHint: "say X" }), { natural: false, naturalScore: null, naturalHint: "say X" });
+  assert.deepEqual(llm.naturalnessOf({ natural: "false" }), { natural: null, naturalScore: null, naturalHint: null });
+  assert.deepEqual(llm.naturalnessOf(null), { natural: null, naturalScore: null, naturalHint: null });
+  // 没给布尔 natural 时按 naturalScore 推断(>= 70 算地道)
+  assert.equal(llm.naturalnessOf({ naturalScore: 85 }).natural, true);
+  assert.equal(llm.naturalnessOf({ naturalScore: "40" }).natural, false);
 });
 
 test("gate.judgePassed: equivalent 必须是布尔 true,字符串 \"false\" 不能当成通过", () => {
@@ -424,8 +428,8 @@ function systemoneCfg(judgeOverrides) {
 test("judge.systemoneVerdict: 按 wire format 取 noul 概率,score=概率×100,model 取服务端回报的实际模型", () => {
   const ok = judge.systemoneVerdict(systemoneCfg(), "帮我重构", "refactor this");
   assert.deepEqual(
-    { via: ok.via, model: ok.model, equivalent: ok.equivalent, score: ok.score, natural: ok.natural },
-    { via: "systemone", model: "laya:multilingual", equivalent: true, score: 93, natural: true }
+    { via: ok.via, model: ok.model, equivalent: ok.equivalent, score: ok.score, natural: ok.natural, naturalScore: ok.naturalScore },
+    { via: "systemone", model: "laya:multilingual", equivalent: true, score: 93, natural: true, naturalScore: 81 }
   );
   const bad = judge.systemoneVerdict(systemoneCfg(), "帮我重构并补测试", "FAILWORD refactor");
   assert.equal(bad.equivalent, false);
@@ -788,4 +792,60 @@ test("E10 config.breakStaleLock: 同一把陈旧锁只有一个进程能抢到(r
   config.breakStaleLock(lockPath);
   assert.deepEqual(fs.readdirSync(dir), ["z.lock"]);
   assert.equal(fs.readFileSync(lockPath, "utf8"), "fresh");
+});
+
+// ---------------------------------------------------------------------------
+// 每一轮的两个分数:准确性 + 地道性
+// ---------------------------------------------------------------------------
+
+test("llm.clampScore / roundScores: 分数规整到 0-100 整数,无效值是 null", () => {
+  assert.equal(llm.clampScore("87.6"), 88);
+  assert.equal(llm.clampScore(140), 100);
+  assert.equal(llm.clampScore(-3), 0);
+  assert.equal(llm.clampScore("abc"), null);
+  assert.equal(llm.clampScore(undefined), null);
+  assert.deepEqual(
+    llm.roundScores({ score: 92, natural: false, naturalScore: 60, naturalHint: "Say it like this." }),
+    { accuracy: 92, natural: false, naturalScore: 60, naturalHint: "Say it like this." }
+  );
+});
+
+test("state.setPending: 同一句原文的每一轮都累积进 rounds,换了原文就从头记", () => {
+  state.clearPending("sess-rounds");
+  state.setPending("sess-rounds", "原文A", "zh");
+  state.setPending("sess-rounds", "原文A", "zh", { text: "try 1", accuracy: 40, naturalScore: 80, ts: 1 });
+  state.setPending("sess-rounds", "原文A", "zh", { text: "try 2", accuracy: 60, naturalScore: 70, ts: 2 });
+  assert.deepEqual(state.getPending("sess-rounds").rounds.map((r) => r.text), ["try 1", "try 2"]);
+  state.setPending("sess-rounds", "原文B", "zh");
+  assert.deepEqual(state.getPending("sess-rounds").rounds, []);
+  state.clearPending("sess-rounds");
+});
+
+test("queue.averageOf: 只算有效数值,没有就是 null", () => {
+  assert.equal(queue.averageOf([{ a: 80 }, { a: 91 }, { a: null }, {}], "a"), 86);
+  assert.equal(queue.averageOf([{ a: null }], "a"), null);
+});
+
+test("gate.decide: 每一轮都给出准确性/地道性两个分数,放行时连同各轮记录一起入队", () => {
+  const cfg = { ...config.loadConfig(), mode: "block", llm: { provider: "cli", command: ["node", FAKE_LLM], timeoutMs: 10000 } };
+  const sid = "sess-two-scores";
+  state.clearPending(sid);
+  assert.equal(gate.decide(cfg, sid, "帮我重构这个函数", "test").action, "block");
+
+  const miss = gate.decide(cfg, sid, "FAILWORD rewrite it", "test");
+  assert.equal(miss.action, "block");
+  assert.match(miss.reason, /准确性 40 · 地道性 82/);
+
+  const ok = gate.decide(cfg, sid, "please refactor this function", "test");
+  assert.equal(ok.action, "allow");
+  assert.match(ok.systemMessage, /准确性 95 · 地道性 55/);
+  assert.match(ok.systemMessage, /更地道的说法: Please refactor this function\./);
+
+  const entry = queue.loadQueue().filter((e) => e.original === "帮我重构这个函数").pop();
+  assert.equal(entry.accuracy, 95);
+  assert.equal(entry.naturalScore, 55);
+  assert.deepEqual(entry.rounds.map((r) => [r.text, r.accuracy, r.naturalScore]), [
+    ["FAILWORD rewrite it", 40, 82],
+    ["please refactor this function", 95, 55]
+  ]);
 });

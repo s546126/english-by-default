@@ -6,11 +6,11 @@ const os = require("os");
 const { spawnSync } = require("child_process");
 const { HOME, HOOK_TIMEOUT_SEC, loadConfig, saveConfig } = require("../src/config");
 const { isNonEnglish, hasStopword, isGiveup } = require("../src/detect");
-const { translate, naturalnessOf } = require("../src/llm");
+const { translate, roundScores } = require("../src/llm");
 const { judgeRewrite, DEFAULT_BASE_URL, DEFAULT_MODEL } = require("../src/judge");
-const { judgePassed } = require("../src/gate");
+const { judgePassed, scoresText } = require("../src/gate");
 const { createRl, StdinClosed, askQuestion } = require("../src/tty");
-const { loadQueue, enqueue, dueEntries } = require("../src/queue");
+const { loadQueue, enqueue, dueEntries, averageOf } = require("../src/queue");
 const reviewMod = require("../src/review");
 const webMod = require("../src/web");
 
@@ -120,6 +120,7 @@ async function gateInteractive(cfg, original) {
     return english || original;
   }
   const rl = createRl();
+  const rounds = [];
   try {
     console.log(`🛡 非英文输入被拦截:「${original}」`);
     console.log("请用英文重写 (输入 giveup 放弃并获得英文表达):");
@@ -131,7 +132,7 @@ async function gateInteractive(cfg, original) {
         try {
           english = translate(cfg, original);
         } catch (_) { /* fail-open */ }
-        enqueue(cfg, { original, english, mode: "giveup", source: "wrapper" });
+        enqueue(cfg, { original, english, mode: "giveup", source: "wrapper", rounds });
         console.log(english ? `🏳 英文表达: ${english}` : "🏳 翻译失败,已放行原文。");
         return english || original;
       }
@@ -141,16 +142,21 @@ async function gateInteractive(cfg, original) {
         v = judgeRewrite(cfg, original, attempt);
       } catch (_) {
         // LLM 挂了不挡路
-        enqueue(cfg, { original, english: attempt, mode: "unverified", source: "wrapper" });
+        enqueue(cfg, { original, english: attempt, mode: "unverified", source: "wrapper", rounds });
         console.log("判定服务异常,fail-open 放行。");
         return attempt;
       }
+      // 每一轮都评两个分:准确性 + 地道性
+      const scores = roundScores(v);
+      rounds.push({ text: attempt.slice(0, 500), accuracy: scores.accuracy, naturalScore: scores.naturalScore, ts: Date.now() });
+      const line = scoresText("zh", scores);
       if (judgePassed(cfg, v)) {
-        enqueue(cfg, { original, english: attempt, mode: "rewrite", source: "wrapper", ...naturalnessOf(v) });
-        console.log(`✅ 语义一致 (score ${v.score})。`);
+        enqueue(cfg, { original, english: attempt, mode: "rewrite", source: "wrapper", ...scores, rounds });
+        console.log(`✅ 语义一致 (${line})。`);
+        if (scores.natural === false && scores.naturalHint) console.log(`💡 更地道的说法: ${scores.naturalHint}`);
         return attempt;
       }
-      console.log(`❌ 不一致 (score ${v.score})。提示: ${v.hint || "再想想"}`);
+      console.log(`❌ 不一致 (${line})。提示: ${v.hint || "再想想"}`);
     }
   } finally {
     rl.close();
@@ -216,7 +222,10 @@ function cmdStats() {
   const avg = scored.length ? Math.round(scored.reduce((s, e) => s + e.lastScore, 0) / scored.length) : "-";
   const nextTs = entries.length ? Math.min(...entries.map((e) => e.nextReview)) : null;
   console.log(`模式: ${cfg.mode}  队列: ${entries.length}/${cfg.queueSize}  数据目录: ${HOME}`);
-  console.log(`到期待复习: ${due.length}  平均分: ${avg}  紧急放行未翻译: ${entries.filter((e) => e.skipped && !e.english).length}`);
+  console.log(`到期待复习: ${due.length}  复习平均分: ${avg}  紧急放行未翻译: ${entries.filter((e) => e.skipped && !e.english).length}`);
+  const acc = averageOf(entries, "accuracy");
+  const nat = averageOf(entries, "naturalScore");
+  console.log(`英文重写均分: 准确性 ${acc === null ? "-" : acc}  地道性 ${nat === null ? "-" : nat}`);
   if (nextTs) console.log(`最近一次复习到期: ${fmtDate(nextTs)}`);
 }
 

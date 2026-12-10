@@ -5,9 +5,9 @@ const prompt = process.argv[process.argv.length - 1] || "";
 if (prompt.includes('"equivalent"')) {
   // judgeEquivalence:包含 FAILWORD 时判不一致
   if (prompt.includes("FAILWORD")) {
-    console.log(JSON.stringify({ equivalent: false, score: 40, hint: "缺了关键细节" }));
+    console.log(JSON.stringify({ equivalent: false, score: 40, hint: "缺了关键细节", natural: true, naturalScore: 82, naturalHint: "" }));
   } else {
-    console.log(JSON.stringify({ equivalent: true, score: 95, hint: "", natural: false, naturalHint: "Please refactor this function." }));
+    console.log(JSON.stringify({ equivalent: true, score: 95, hint: "", natural: false, naturalScore: 55, naturalHint: "Please refactor this function." }));
   }
 } else if (prompt.includes("student tried to rewrite")) {
   // judge.js hintOnly:决策模型判不一致后只要提示

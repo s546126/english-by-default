@@ -146,9 +146,10 @@ function judgeEquivalence(cfg, original, attempt) {
     "missing key requirements, wrong scope, or changed intent are not.\n" +
     "Also judge whether B reads as natural, idiomatic English a native speaker would actually write " +
     "(as opposed to awkward, overly literal, or non-native-sounding phrasing).\n" +
-    'Reply with ONLY a JSON object: {"equivalent": true|false, "score": 0-100, ' +
+    'Reply with ONLY a JSON object: {"equivalent": true|false, "score": 0-100 (how accurately B keeps the meaning of A), ' +
     '"hint": "if not equivalent, a short hint (in the language of A) about what is missing or wrong — do NOT give the full translation", ' +
-    '"natural": true|false, "naturalHint": "if natural=false, a more natural/idiomatic way to phrase B, else empty string"}';
+    '"natural": true|false, "naturalScore": 0-100 (how natural and idiomatic B is as English, independent of meaning), ' +
+    '"naturalHint": "if natural=false, a more natural/idiomatic way to phrase B, else empty string"}';
   return extractJSON(callLLM(cfg, prompt));
 }
 
@@ -176,18 +177,39 @@ function feynmanFeedback(cfg, original, reference, explanation) {
   return extractJSON(callLLM(cfg, prompt));
 }
 
-// 把判定结果里的地道度字段规整成入队用的 {natural, naturalHint}:
+// 0-100 的分数:LLM 可能给字符串/小数/越界值,统一规整;不是有限数就是 null("未判")
+function clampScore(x) {
+  if (x === null || x === undefined || x === "") return null;
+  const n = Number(x);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+// 地道性分数达到这个值才算"地道"(只在判官没给布尔 natural 时用来推断)
+const NATURAL_OK_SCORE = 70;
+
+// 把判定结果里的地道度字段规整成入队用的 {natural, naturalScore, naturalHint}:
 // 字段缺失/类型不对时一律是 null("未判"),不是 false("判过了、不地道")。
 function naturalnessOf(verdict) {
   const v = verdict || {};
+  const naturalScore = clampScore(v.naturalScore);
+  let natural = v.natural === true ? true : (v.natural === false ? false : null);
+  if (natural === null && naturalScore !== null) natural = naturalScore >= NATURAL_OK_SCORE;
   return {
-    natural: v.natural === true ? true : (v.natural === false ? false : null),
+    natural,
+    naturalScore,
     naturalHint: typeof v.naturalHint === "string" && v.naturalHint ? v.naturalHint : null
   };
 }
 
+// 每一轮重写的两个分数:准确性(意思保留得多完整)+ 地道性(英文像不像母语者写的)
+function roundScores(verdict) {
+  const v = verdict || {};
+  return { accuracy: clampScore(v.score), ...naturalnessOf(v) };
+}
+
 module.exports = {
   callLLM, curlPostJSON, extractJSON, translate, judgeEquivalence, gradeRecall, feynmanFeedback,
-  naturalnessOf,
+  naturalnessOf, roundScores, clampScore, NATURAL_OK_SCORE,
   resolveApiKey, extractOpenAIContent, extractAnthropicContent
 };
