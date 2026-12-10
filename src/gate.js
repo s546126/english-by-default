@@ -2,6 +2,7 @@
 const { isNonEnglish, hasStopword, isGiveup, isCancel, detectLanguage } = require("./detect");
 const { translate, roundScores } = require("./llm");
 const { judgeRewrite } = require("./judge");
+const { appendTurn } = require("./turns");
 const { enqueue } = require("./queue");
 const { getPending, setPending, clearPending } = require("./state");
 const { t } = require("./i18n");
@@ -174,8 +175,10 @@ function handlePending(cfg, sessionId, text, pending, source) {
   const scores = roundScores(verdict);
   const round = { text: text.slice(0, 500), accuracy: scores.accuracy, naturalScore: scores.naturalScore, ts: Date.now() };
   const rounds = [...(Array.isArray(pending.rounds) ? pending.rounds : []), round];
+  const passed = judgePassed(cfg, verdict);
+  appendTurn({ original: pending.original, text, passed, ...scores, hint: verdict.hint, via: verdict.via, stage2: verdict.stage2, source });
 
-  if (judgePassed(cfg, verdict)) {
+  if (passed) {
     clearPending(sessionId);
     enqueue(cfg, { original: pending.original, english: text, mode: "rewrite", source, ...scores, rounds });
     // 意思对了但不够地道:顺带给出更地道的说法(这时给出改写不会泄露答案)

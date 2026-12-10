@@ -64,6 +64,14 @@ You type: "帮我重构这个函数,保持接口不变"
 
 就这么简单——`UserPromptSubmit` 钩子会自动接好,并以 `block` 模式(默认模式)开始对你的提示词进行拦截。
 
+**侧边栏(可选)**:每一轮重写在聊天旁边显示成一张卡片 —— 准确性和地道性两个分数、没过线时的提示、更地道的说法,顶部是均分和通过率。它是一个单独的 mod(需要支持 mods / function hooks 的 Claude Code 版本),读的是 `~/.english-by-default/turns.jsonl`:
+
+```
+/plugin install ebd-sidebar@english-by-default
+```
+
+会话开始时自动打开,关了以后用 `/ebd-sidebar` 再打开。
+
 ### 手动安装 / 独立 CLI
 
 如果你想直接使用 `ebd` 命令——`ebd x`、`ebd gate`、`ebd quiz`、`ebd review`、`ebd feynman`、`ebd web` 等等——这些命令完全可以脱离 Claude Code 独立运行,但前面的插件安装方式并不会把 `ebd` 这个可执行文件放进你的 `PATH`,所以这种情况下你仍然需要走这条路径。
@@ -93,7 +101,7 @@ ebd judge llm                                                      # 改回默�
 ```
 
 - 概率不低于 `judge.threshold`(默认 `0.5`,用 `--threshold` 改)才算一致。
-- 决策模型不写文字,所以判不一致时会再调一次 LLM 生成"缺了什么"的提示(`judge.hintFromLLM`,默认开)。
+- **两阶段**:第一阶段决策模型只打分(准确性 + 地道性);第二阶段只在分数没过线时才调一次 LLM 写文字 —— 准确性不够写"缺了什么"的提示(`judge.hintFromLLM`),地道性低于 `judge.naturalThreshold`(默认 70)写更地道的说法(`judge.naturalFromLLM`),两项都没过线时合成一次调用。两项都过线就不调 LLM。
 - 出错、没配 key 或超时(`judge.timeoutMs`,默认 3000)都会自动退回 LLM 判定,开了也不会比原来更容易卡住。
 - 不同模型、不同语言的准确率差别很大,换之前先测:`ebd eval --judge llm,systemone` 会跑 `test/eval/cases.json` 里 60 条多语言标注用例,报告准确率、误放行、误拦截和 P50/P95 延迟。加 `--model kev` 等可以不改配置直接对比本机其他模型,`--lang zh` 只测一种语言。
 

@@ -10,8 +10,11 @@ if (prompt.includes('"equivalent"')) {
     console.log(JSON.stringify({ equivalent: true, score: 95, hint: "", natural: false, naturalScore: 55, naturalHint: "Please refactor this function." }));
   }
 } else if (prompt.includes("student tried to rewrite")) {
-  // judge.js hintOnly:决策模型判不一致后只要提示
-  console.log(JSON.stringify({ hint: "漏了测试的要求" }));
+  // judge.js refine:第二阶段只补没过线的部分
+  const out = {};
+  if (prompt.includes('"hint"')) out.hint = "漏了测试的要求";
+  if (prompt.includes('"naturalHint"')) out.naturalHint = "Please also add tests for it.";
+  console.log(JSON.stringify(out));
 } else if (prompt.includes("recall exercise")) {
   // 学生答案含 BADJSON 时模拟模型输出非 JSON,用来测打分失败不崩
   if (prompt.includes("BADJSON")) {

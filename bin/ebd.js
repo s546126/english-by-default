@@ -8,6 +8,7 @@ const { HOME, HOOK_TIMEOUT_SEC, loadConfig, saveConfig } = require("../src/confi
 const { isNonEnglish, hasStopword, isGiveup } = require("../src/detect");
 const { translate, roundScores } = require("../src/llm");
 const { judgeRewrite, DEFAULT_BASE_URL, DEFAULT_MODEL } = require("../src/judge");
+const { appendTurn } = require("../src/turns");
 const { judgePassed, scoresText } = require("../src/gate");
 const { createRl, StdinClosed, askQuestion } = require("../src/tty");
 const { loadQueue, enqueue, dueEntries, averageOf } = require("../src/queue");
@@ -150,7 +151,9 @@ async function gateInteractive(cfg, original) {
       const scores = roundScores(v);
       rounds.push({ text: attempt.slice(0, 500), accuracy: scores.accuracy, naturalScore: scores.naturalScore, ts: Date.now() });
       const line = scoresText("zh", scores);
-      if (judgePassed(cfg, v)) {
+      const passed = judgePassed(cfg, v);
+      appendTurn({ original, text: attempt, passed, ...scores, hint: v.hint, via: v.via, stage2: v.stage2, source: "wrapper" });
+      if (passed) {
         enqueue(cfg, { original, english: attempt, mode: "rewrite", source: "wrapper", ...scores, rounds });
         console.log(`✅ 语义一致 (${line})。`);
         if (scores.natural === false && scores.naturalHint) console.log(`💡 更地道的说法: ${scores.naturalHint}`);

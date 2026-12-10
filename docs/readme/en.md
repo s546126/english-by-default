@@ -44,6 +44,14 @@ The repository ships as a native Claude Code plugin (`.claude-plugin/marketplace
 
 That's it — the `UserPromptSubmit` hook is wired up automatically and starts gating your prompts in `block` mode (the default).
 
+**Sidebar (optional)**: shows every rewrite round as a card beside the chat — accuracy and naturalness scores, the hint when it failed, and a more natural phrasing — with the averages and pass rate on top. It is a separate mod (needs a Claude Code version with mods / function hooks) that reads `~/.english-by-default/turns.jsonl`:
+
+```
+/plugin install ebd-sidebar@english-by-default
+```
+
+It opens when a session starts; reopen it with `/ebd-sidebar`.
+
 ### Manual / standalone CLI
 
 You still need this path if you want to use the `ebd` command directly — `ebd x`, `ebd gate`, `ebd quiz`, `ebd review`, `ebd feynman`, `ebd web`, etc. work outside of Claude Code entirely, and the plugin install above does not put an `ebd` binary on your `PATH`.
@@ -90,7 +98,7 @@ ebd judge llm                                                      # back to the
 ```
 
 - The rewrite passes when the model's probability is at least `judge.threshold` (default `0.5`, `--threshold`).
-- Decision models don't write text, so when a rewrite fails, one LLM call writes the "what's missing" hint (`judge.hintFromLLM`, default on).
+- **Two stages**: stage 1, the decision model only scores (accuracy + naturalness). Stage 2 calls the LLM to write text only for a score below its threshold: a "what's missing" hint when accuracy fails (`judge.hintFromLLM`), and a more natural phrasing when naturalness is under `judge.naturalThreshold` (default 70; `judge.naturalFromLLM`). Both are merged into one call when both fail. When both pass, the LLM is not called at all.
 - On any error, a missing key, or a timeout (`judge.timeoutMs`, default 3000), the judge falls back to the LLM, so enabling it never blocks you harder than before.
 - Accuracy varies a lot by model and language. Measure before switching: `ebd eval --judge llm,systemone` runs the 60 labeled multilingual cases in `test/eval/cases.json` and reports accuracy, false passes, false blocks and P50/P95 latency. Use `--model kev` (etc.) to compare local models without changing your config, and `--lang zh` to focus on one language.
 

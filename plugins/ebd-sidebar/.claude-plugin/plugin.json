@@ -1,0 +1,7 @@
+{
+  "name": "ebd-sidebar",
+  "version": "0.1.0",
+  "description": "Sidebar for english-by-default: every rewrite round as a card with accuracy and naturalness scores, the hint, and a more natural phrasing.",
+  "author": { "name": "s546126" },
+  "types": "./types/index.d.ts"
+}

@@ -35,7 +35,9 @@ const DEFAULTS = {
     apiKey: null,
     apiKeyEnv: null,   // 留空时回退读 TYPESAFE_API_KEY
     threshold: 0.5,    // equivalent 概率 >= 这个值才算语义一致
-    hintFromLLM: true, // 判不一致时再调一次 llm 生成"缺了什么"的提示(决策模型不生成文字)
+    hintFromLLM: true, // 第二阶段:判不一致时调 llm 生成"缺了什么"的提示(决策模型不生成文字)
+    naturalFromLLM: true, // 第二阶段:地道性没过线时调 llm 给更地道的说法
+    naturalThreshold: 70, // 地道性分数 >= 这个值算地道,不再给改写建议
     timeoutMs: 3000    // 超时/出错就回退到 llm 判定
   }
 };

@@ -454,8 +454,63 @@ test("judge.judgeRewrite: 服务端报错或超时都回退到 llm 判定", () =
 
 test("judge.judgeRewrite: provider=llm 时不碰 systemone", () => {
   const v = judge.judgeRewrite(systemoneCfg({ provider: "llm", baseUrl: "http://127.0.0.1:1" }), "帮我重构", "refactor this");
-  assert.equal(v.via, undefined);
+  assert.equal(v.via, "llm");
+  assert.equal(v.stage2, false);
   assert.equal(v.equivalent, true);
+});
+
+test("judge 两阶段: 第一阶段两项都过线就不调 llm 生成", () => {
+  const ok = judge.judgeRewrite(systemoneCfg(), "帮我重构", "refactor this");
+  assert.equal(ok.stage2, false);
+  assert.equal(ok.naturalHint, null);
+});
+
+test("judge 两阶段: 没过线的才生成 —— 准确性给提示,地道性给更地道的说法", () => {
+  const bad = judge.judgeRewrite(systemoneCfg(), "帮我重构并补测试", "FAILWORD refactor");
+  assert.equal(bad.stage2, true);
+  assert.equal(bad.hint, "漏了测试的要求");
+  assert.equal(bad.naturalHint, "Please also add tests for it.");
+  // 地道性门槛调低到 20:0.3 → 30 分算过线,只补提示不给改写
+  const onlyHint = judge.judgeRewrite(systemoneCfg({ naturalThreshold: 20 }), "帮我重构并补测试", "FAILWORD refactor");
+  assert.equal(onlyHint.natural, true);
+  assert.equal(onlyHint.naturalHint, null);
+  assert.equal(onlyHint.hint, "漏了测试的要求");
+  // 门槛调高到 90:意思对了(0.93)但 81 分不够地道 → 只给改写
+  const onlyNatural = judge.judgeRewrite(systemoneCfg({ naturalThreshold: 90 }), "帮我重构", "refactor this");
+  assert.equal(onlyNatural.equivalent, true);
+  assert.equal(onlyNatural.hint, "");
+  assert.equal(onlyNatural.naturalHint, "Please also add tests for it.");
+  // 两个开关都关:第二阶段整个跳过
+  const none = judge.judgeRewrite(systemoneCfg({ hintFromLLM: false, naturalFromLLM: false }), "帮我重构并补测试", "FAILWORD refactor");
+  assert.equal(none.stage2, false);
+});
+
+test("judge.applyNaturalThreshold: llm 判官按门槛重算 natural,过线就丢掉改写建议", () => {
+  const cfg = { judge: { naturalThreshold: 50 } };
+  const v = judge.applyNaturalThreshold(cfg, { naturalScore: 55, natural: false, naturalHint: "x" });
+  assert.equal(v.natural, true);
+  assert.equal(v.naturalHint, null);
+  const w = judge.applyNaturalThreshold({ judge: {} }, { naturalScore: 55, natural: true, naturalHint: "x" });
+  assert.equal(w.natural, false);
+  assert.equal(w.naturalHint, "x");
+  assert.equal(judge.applyNaturalThreshold(cfg, { naturalScore: null, natural: null }).natural, null);
+});
+
+test("turns: 每轮追加一行,超限裁到最近 KEEP 行", () => {
+  const turns = require("../src/turns");
+  const fs = require("fs");
+  try { fs.unlinkSync(turns.turnsPath()); } catch (_) {}
+  turns.appendTurn({ original: "帮我重构", text: "refactor", passed: true, accuracy: 93, naturalScore: 81, via: "systemone" });
+  const [row] = turns.loadTurns();
+  assert.equal(row.original, "帮我重构");
+  assert.equal(row.accuracy, 93);
+  assert.equal(row.passed, true);
+  const big = "x".repeat(2000);
+  // 每行约 600 字节(original 截到 500),600 行必然越过 256KB 上限触发裁剪
+  for (let i = 0; i < 600; i++) turns.appendTurn({ original: big, text: String(i) });
+  const all = turns.loadTurns(10000);
+  assert.ok(all.length < 600, `kept ${all.length}`);
+  assert.equal(all[all.length - 1].text, "599");
 });
 
 test("gate.judgePassed: systemone 判官只认 equivalent,score 不能按 judgeThreshold 二次放行", () => {

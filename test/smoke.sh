@@ -113,4 +113,9 @@ out=$(hook '{"session_id":"s6","prompt":"refactor this function and add tests"}'
 echo "$out" | grep -q '"decision":"block"' && fail "systemone 判一致应放行: $out"
 echo "$out" | grep -q '准确性 93 · 地道性 81' || fail "放行消息应显示 systemone 的两个分数: $out"
 
+# 侧边栏数据:每轮判定都记进 turns.jsonl,systemone 那轮带 via
+[ -f "$EBD_HOME/turns.jsonl" ] || fail "turns.jsonl 应存在"
+grep -q '"via":"systemone"' "$EBD_HOME/turns.jsonl" || fail "turns.jsonl 应记录 systemone 那轮: $(cat "$EBD_HOME/turns.jsonl")"
+grep -q '"passed":false' "$EBD_HOME/turns.jsonl" || fail "turns.jsonl 应记录没通过的轮次"
+
 echo "ALL SMOKE TESTS PASSED"
