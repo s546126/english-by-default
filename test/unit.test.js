@@ -1105,3 +1105,61 @@ test("eval: 统计被截断的条数;--preset / --questions 只对这次评测�
   assert.equal(cfg.judge.model, "laya", "不写回配置");
   assert.throws(() => run(cfg, ["--preset", "nope"]), /unknown preset/);
 });
+
+// 检测语料:test/detect-corpus.jsonl 每行 {cat, want, text},want=true 表示用户是用非英文写的。
+// 覆盖纯英文、引用了非英文材料的英文(en-quoted)、夹英文术语的中文、日/韩/俄等。
+// 拉丁字母语系不在检测范围内(文档化的取舍),语料里不含。
+test("detect 语料:每一条都要判对", () => {
+  const lines = fs.readFileSync(path.join(__dirname, "detect-corpus.jsonl"), "utf8").split("\n").filter(Boolean);
+  assert.ok(lines.length > 150, "语料不该被意外清空");
+  const wrong = [];
+  for (const line of lines) {
+    const c = JSON.parse(line);
+    if (detect.isNonEnglish(c.text) !== c.want) wrong.push(`[${c.cat}] want=${c.want} ${c.text.slice(0, 80)}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("detect.isNonEnglish: 英文里引用的非英文材料不算用户写的", () => {
+  assert.equal(detect.isNonEnglish('Change the label "登录" to "Sign in" on the login page.'), false);
+  assert.equal(detect.isNonEnglish("Translate this into English:\n\n今天下午三点开会，请大家提前准备好材料。"), false);
+  assert.equal(detect.isNonEnglish("<selection>我们的产品可以帮助用户更快地完成工作。</selection>\nMake this more concise."), false);
+  assert.equal(detect.isNonEnglish("> 这个按钮点了没反应\nA user reported this. Can you reproduce it?"), false);
+  assert.equal(detect.isNonEnglish("Check https://example.com/文档/安装 and tell me if the steps still work."), false);
+  assert.equal(detect.isNonEnglish("Explain this Japanese comment in the code: // ここでキャッシュを更新する"), false);
+});
+
+test("detect.isNonEnglish: 夹英文术语的短中文仍然拦", () => {
+  assert.equal(detect.isNonEnglish("好"), true);
+  assert.equal(detect.isNonEnglish("开 PR"), true);
+  assert.equal(detect.isNonEnglish("跑 scripts/ci.sh"), true);
+  assert.equal(detect.isNonEnglish("把 handleRequest 的 timeout 改成 30s"), true);
+  assert.equal(detect.isNonEnglish("please 帮我看看 this function 为什么报错"), true);
+  // 引号里是材料,引号外是中文:还是中文
+  assert.equal(detect.isNonEnglish('把 "Sign in" 改成 "Log in"'), true);
+});
+
+test("detect.detectLanguage: 优先看用户自己写的部分", () => {
+  assert.equal(detect.detectLanguage('把按钮文案改成「ログイン」'), "zh");
+  assert.equal(detect.detectLanguage("ログインボタンの文字を変えて"), "ja");
+});
+
+test("detect: 超长的粘贴内容也是线性时间(hook 同步挡在输入前面)", () => {
+  const n = 100000;
+  const inputs = [
+    "Please look at this: " + "QUJDRA".repeat(n / 6), // 没有空格的 base64
+    '"' + "x".repeat(n), // 没闭合的引号
+    '"“「'.repeat(n / 3), // 一堆没闭合的各种引号
+    "~".repeat(n), // 一长串围栏字符
+    "a-".repeat(n / 2),
+    "a.".repeat(n / 2),
+    "帮我看看".repeat(n / 4),
+  ];
+  for (const text of inputs) {
+    const start = Date.now();
+    detect.isNonEnglish(text);
+    detect.detectLanguage(text);
+    const ms = Date.now() - start;
+    assert.ok(ms < 2000, `${JSON.stringify(text.slice(0, 12))}… 用了 ${ms} ms`);
+  }
+});
