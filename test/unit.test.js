@@ -1163,3 +1163,94 @@ test("detect: 超长的粘贴内容也是线性时间(hook 同步挡在输入前
     assert.ok(ms < 2000, `${JSON.stringify(text.slice(0, 12))}… 用了 ${ms} ms`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// 判定调用的稳健性
+// ---------------------------------------------------------------------------
+
+function fakeClaude(dir, rejectFlag) {
+  fs.mkdirSync(dir, { recursive: true });
+  const bin = path.join(dir, "claude");
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require("fs");
+const args = process.argv.slice(2);
+if (${rejectFlag} && args.includes("--no-session-persistence")) {
+  console.error("error: unknown option '--no-session-persistence'");
+  process.exit(1);
+}
+fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ args, cwd: process.cwd() }) + "\\n");
+console.log('{"ok": true}');
+`, { mode: 0o755 });
+  return bin;
+}
+
+test("providers: claude -p 判定不存会话,在临时目录里跑;旧版 claude 不认参数就不带", () => {
+  const P = require("../src/providers");
+  assert.equal(P.isClaudeCommand("claude"), true);
+  assert.equal(P.isClaudeCommand("/usr/local/bin/claude"), true);
+  assert.equal(P.isClaudeCommand("node"), false);
+  assert.equal(P.isClaudeCommand("claude-wrapper"), false);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ebd-fake-claude-"));
+  const log = path.join(dir, "calls.jsonl");
+  process.env.FAKE_CLAUDE_LOG = log;
+  try {
+    const bin = fakeClaude(path.join(dir, "new"), false);
+    const out = P.callConnection("claude-cli", { api: "cli", command: [bin, "-p"], modelFlag: "--model" }, "haiku", "hello", 10000);
+    assert.equal(out, '{"ok": true}');
+    let calls = fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(calls[0].args, ["-p", "--model", "haiku", "--no-session-persistence", "hello"]);
+    assert.equal(fs.realpathSync(calls[0].cwd), fs.realpathSync(os.tmpdir()));
+
+    fs.unlinkSync(log);
+    const old = fakeClaude(path.join(dir, "old"), true);
+    assert.equal(P.callConnection("claude-cli", { api: "cli", command: [old, "-p"] }, null, "hello", 10000), '{"ok": true}');
+    calls = fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(calls.map((c) => c.args), [["-p", "hello"]]);
+  } finally {
+    delete process.env.FAKE_CLAUDE_LOG;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("llm.extractJSON: JSON 前面有带花括号的话,跳过它找到真正的对象", () => {
+  assert.deepEqual(llm.extractJSON('I will fill in {score} below.\n{"score": 72, "feedback": "ok"}'), { score: 72, feedback: "ok" });
+  assert.deepEqual(llm.extractJSON('Empty means {} here. {"equivalent": true}'), { equivalent: true });
+  assert.deepEqual(llm.extractJSON("{}"), {});
+});
+
+test("llm 复习打分: 分数规整成 0-100 的整数,没有分数算打分失败", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ebd-score-"));
+  const bin = path.join(dir, "llm.js");
+  const reply = (v) => {
+    fs.writeFileSync(bin, `console.log(${JSON.stringify(JSON.stringify(v))});`);
+    return { llm: { provider: "cli", command: ["node", bin], timeoutMs: 10000 } };
+  };
+  try {
+    assert.equal(llm.gradeRecall(reply({ score: "85", feedback: "ok" }), "原文", "ref", "try").score, 85);
+    assert.equal(llm.feynmanFeedback(reply({ score: 140 }), "原文", "ref", "expl").score, 100);
+    assert.throws(() => llm.gradeRecall(reply({ feedback: "no score" }), "原文", "ref", "try"), /no score/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("judge: 开决策模型时,决策模型超时加一次 LLM 仍在 hook 预算内", () => {
+  const judge = require("../src/judge");
+  assert.equal(judge.judgeTimeoutMs({ judge: { timeoutMs: 60000 } }), judge.MAX_JUDGE_TIMEOUT_MS);
+  assert.equal(judge.judgeTimeoutMs({ judge: {} }), config.DEFAULTS.judge.timeoutMs);
+  const cfg = { llm: { timeoutMs: config.MAX_LLM_TIMEOUT_MS }, judge: { provider: "systemone", timeoutMs: 8000 } };
+  const tight = judge.withinHookBudget(cfg);
+  assert.equal(tight.llm.timeoutMs + judge.judgeTimeoutMs(tight), config.MAX_LLM_TIMEOUT_MS);
+  assert.equal(cfg.llm.timeoutMs, config.MAX_LLM_TIMEOUT_MS); // 不改原配置
+  const roomy = { llm: { timeoutMs: 20000 }, judge: { provider: "systemone", timeoutMs: 3000 } };
+  assert.equal(judge.withinHookBudget(roomy), roomy);
+});
+
+test("state.setPending: 旧记录没有 attempts 字段时不会算出 NaN", () => {
+  const statePath = path.join(HOME, "pending.json");
+  fs.writeFileSync(statePath, JSON.stringify({ "sess-legacy": { original: "x", lang: "zh", ts: Date.now() } }));
+  state.setPending("sess-legacy", "x");
+  assert.equal(state.getPending("sess-legacy").attempts, 1);
+  state.clearPending("sess-legacy");
+});

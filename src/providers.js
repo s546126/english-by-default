@@ -11,6 +11,8 @@
 // CLIProxyAPI 这类本机网关把 Gemini CLI / Codex / Claude Code 等订阅包成上面
 // 几种标准协议,所以它就是一个 baseUrl 指向本机的 chat / responses / messages 连接。
 const { spawnSync } = require("child_process");
+const os = require("os");
+const path = require("path");
 const { curlPostJSON, curlGetJSON } = require("./http");
 
 const APIS = ["cli", "chat", "responses", "messages"];
@@ -122,17 +124,35 @@ function requireModel(name, model) {
   return model;
 }
 
+const NO_SESSION_PERSISTENCE = "--no-session-persistence";
+
+// command[0] 是 Claude Code 本身(claude、/usr/local/bin/claude、claude.exe)
+function isClaudeCommand(bin) {
+  return /^claude(\.exe|\.cmd)?$/i.test(path.basename(String(bin || "")));
+}
+
 function callConnection(name, conn, model, prompt, timeoutMs) {
   if (conn.api === "cli") {
     const cmd = conn.command || ["claude", "-p"];
     const args = cmd.slice(1);
     if (model && conn.modelFlag && !args.includes(conn.modelFlag)) args.push(conn.modelFlag, model);
-    const res = spawnSync(cmd[0], [...args, prompt], {
+    const claude = isClaudeCommand(cmd[0]);
+    // claude -p 默认把每次调用存成一个会话,存在当前目录对应的项目下:hook 每判一次,
+    // 用户项目的 /resume 列表里就多一条 "Reply with ONLY a JSON object…",还会读那个
+    // 项目的 CLAUDE.md。不存会话,并在临时目录里跑。
+    const noPersist = claude && !args.includes(NO_SESSION_PERSISTENCE);
+    const run = (extra) => spawnSync(cmd[0], [...args, ...extra, prompt], {
       encoding: "utf8",
       timeout: timeoutMs,
+      cwd: claude ? os.tmpdir() : undefined,
       env: { ...process.env, EBD_INTERNAL: "1" }, // 防止嵌套触发自身 hook
       maxBuffer: 10 * 1024 * 1024
     });
+    let res = run(noPersist ? [NO_SESSION_PERSISTENCE] : []);
+    // 旧版 claude 不认这个参数:去掉再跑一次,不能因此判定全部失败
+    if (noPersist && !res.error && res.status !== 0 && /unknown option|no-session-persistence/i.test(res.stderr || "")) {
+      res = run([]);
+    }
     if (res.error) throw res.error;
     if (res.status !== 0) throw new Error(`llm exited ${res.status}: ${(res.stderr || "").slice(0, 500)}`);
     return (res.stdout || "").trim();
@@ -188,6 +208,6 @@ function buildConnection(opts) {
 
 module.exports = {
   APIS, PURPOSES, FOLLOWS, PRESETS,
-  legacyConnection, connectionKey, resolveTarget, callConnection, listModels, buildConnection,
+  legacyConnection, connectionKey, resolveTarget, callConnection, isClaudeCommand, listModels, buildConnection,
   extractChatContent, extractMessagesContent, extractResponsesContent, messagesRoot
 };

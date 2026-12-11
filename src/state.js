@@ -60,13 +60,16 @@ function setPending(sessionId, original, lang, round) {
     const prev = all[sessionId];
     // 同一句原文的历次英文重写及其两个分数(准确性/地道性),放行时随条目入队;
     // 换了原文(新的拦截)就从头记。
-    const rounds = prev && prev.original === original && Array.isArray(prev.rounds) ? prev.rounds.slice() : [];
+    const same = !!prev && prev.original === original;
+    const rounds = same && Array.isArray(prev.rounds) ? prev.rounds.slice() : [];
     if (round) rounds.push(round);
+    // 旧版本写的记录可能没有 attempts:当 0 算,别算出 NaN
+    const attempts = prev ? (Number.isFinite(prev.attempts) ? prev.attempts : 0) + 1 : 0;
     all[sessionId] = {
       original,
       lang: lang !== undefined ? lang : (prev ? prev.lang : null),
       ts: Date.now(),
-      attempts: prev ? prev.attempts + 1 : 0,
+      attempts,
       rounds
     };
     saveAll(all);

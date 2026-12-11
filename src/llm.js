@@ -28,8 +28,29 @@ function callLLM(cfg, prompt, purpose) {
 // 里出现的 "}" 或 "{"(比如 "use {} instead")不能参与花括号配平,否则会在
 // 字符串中间截断、JSON.parse 抛错,把一次正常的判定当成服务故障。
 function extractJSON(text) {
-  const start = text.indexOf("{");
+  // 模型偶尔在 JSON 前面先说一句带花括号的话("I'll use {score} as…"):从第一个 "{"
+  // 解析不出来就换下一个 "{" 再试。
+  let start = text.indexOf("{");
   if (start === -1) throw new Error("no JSON in llm output");
+  let lastError = null;
+  let empty = null; // 解析出来是 {}:先记着,后面有带字段的对象就用后面的
+  for (; start !== -1; start = text.indexOf("{", start + 1)) {
+    const end = balancedEnd(text, start);
+    if (end === -1) continue;
+    try {
+      const v = JSON.parse(text.slice(start, end + 1));
+      if (Object.keys(v).length) return v;
+      if (!empty) empty = v;
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  if (empty) return empty;
+  throw lastError || new Error("unbalanced JSON in llm output");
+}
+
+// text[start] 是 "{":返回与它配对的 "}" 的下标,没有就返回 -1
+function balancedEnd(text, start) {
   let depth = 0;
   let inString = false;
   let escape = false;
@@ -45,10 +66,18 @@ function extractJSON(text) {
     else if (ch === "{") depth++;
     else if (ch === "}") {
       depth--;
-      if (depth === 0) return JSON.parse(text.slice(start, i + 1));
+      if (depth === 0) return i;
     }
   }
-  throw new Error("unbalanced JSON in llm output");
+  return -1;
+}
+
+// 复习/费曼打分:score 规整成 0-100 的整数,缺分数就当打分失败(调用方会跳过这一条),
+// 不能把字符串或 undefined 存成 lastScore,网页统计会算出 NaN 或拼接字符串。
+function withScore(v) {
+  const score = clampScore(v.score);
+  if (score === null) throw new Error("no score in llm output");
+  return { ...v, score };
 }
 
 function translate(cfg, text) {
@@ -86,7 +115,7 @@ function gradeRecall(cfg, original, reference, attempt) {
     "Student's attempt:\n" + attempt + "\n\n" +
     'Reply with ONLY a JSON object: {"score": 0-100, "feedback": "one or two short sentences: what was good, what to fix", ' +
     '"better": "a more natural English version if the attempt was flawed, else empty string"}';
-  return extractJSON(callLLM(cfg, prompt, "review"));
+  return withScore(extractJSON(callLLM(cfg, prompt, "review")));
 }
 
 // 费曼学习法:评估"讲给别人听"的解释
@@ -98,7 +127,7 @@ function feynmanFeedback(cfg, original, reference, explanation) {
     "The student explained it in their own simple English, as if teaching a beginner:\n" + explanation + "\n\n" +
     'Reply with ONLY a JSON object: {"score": 0-100, "gaps": "concepts the student glossed over or got wrong", ' +
     '"simpler": "an even simpler way to say it", "question": "one probing follow-up question to test true understanding"}';
-  return extractJSON(callLLM(cfg, prompt, "review"));
+  return withScore(extractJSON(callLLM(cfg, prompt, "review")));
 }
 
 // 0-100 的分数:LLM 可能给字符串/小数/越界值,统一规整;不是有限数就是 null("未判")
