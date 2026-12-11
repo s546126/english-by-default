@@ -8,6 +8,9 @@
 // 两阶段:第一阶段只打分(决策模型,毫秒级);第二阶段只在分数没过线时才调
 // LLM 生成文字 —— 准确性不够给"缺了什么",地道性不够给更地道的说法。
 const { curlPostJSON } = require("./http");
+const { MAX_LLM_TIMEOUT_MS, DEFAULTS } = require("./config");
+
+const DEFAULT_JUDGE_TIMEOUT_MS = DEFAULTS.judge.timeoutMs;
 const { callLLM, extractJSON, judgeEquivalence, clampScore, NATURAL_OK_SCORE } = require("./llm");
 
 const DEFAULT_BASE_URL = "https://api.typesafe.ai";
@@ -87,7 +90,7 @@ function systemoneVerdict(cfg, original, attempt) {
     `${baseUrl}/v1/systemone`,
     headers,
     { model: j.model || DEFAULT_MODEL, state: { original, english_rewrite: attempt }, questions: questionsFor(j) },
-    j.timeoutMs
+    judgeTimeoutMs(cfg)
   );
   const p = extractNoul(json, "equivalent");
   let natural = null;
@@ -144,11 +147,29 @@ function applyNaturalThreshold(cfg, verdict) {
   return { ...verdict, naturalScore: ns, natural, naturalHint: natural ? null : verdict.naturalHint || null };
 }
 
+// 决策模型是一次很快的打分调用;配置里写多大都按这个上限算
+const MAX_JUDGE_TIMEOUT_MS = 10000;
+
+function judgeTimeoutMs(cfg) {
+  const n = Number(cfg.judge && cfg.judge.timeoutMs);
+  return Number.isFinite(n) && n > 0 ? Math.min(n, MAX_JUDGE_TIMEOUT_MS) : DEFAULT_JUDGE_TIMEOUT_MS;
+}
+
+// 开了决策模型时,一轮判定最坏是"决策模型超时 + 一次 LLM"(回退判定,或第二阶段生成)。
+// 两者加起来要留在 hook 的时间预算(MAX_LLM_TIMEOUT_MS)里,否则 hook 先被 Claude Code
+// 杀掉,fail-open 分支跑不到。只在这一次调用里收紧,不改用户的配置。
+function withinHookBudget(cfg) {
+  const room = MAX_LLM_TIMEOUT_MS - judgeTimeoutMs(cfg);
+  if (!(cfg.llm && cfg.llm.timeoutMs > room)) return cfg;
+  return { ...cfg, llm: { ...cfg.llm, timeoutMs: room } };
+}
+
 // 返回形状与 judgeEquivalence 一致:{ equivalent, score, hint, natural, naturalScore, naturalHint },
 // 另带 via(llm / systemone / llm-fallback)和 stage2(是否调用了第二阶段生成)。
 // llm 判定失败时照常抛错,由调用方 fail-open。
 function judgeRewrite(cfg, original, attempt) {
   const j = cfg.judge || {};
+  if (j.provider === "systemone") cfg = withinHookBudget(cfg);
   if (j.provider !== "systemone") {
     // LLM 判官一次调用就同时给分数和文字;两阶段的"过线就不出建议"在这里做
     return { ...applyNaturalThreshold(cfg, judgeEquivalence(cfg, original, attempt)), via: "llm", stage2: false };
@@ -185,4 +206,4 @@ function judgeRewrite(cfg, original, attempt) {
   return verdict;
 }
 
-module.exports = { judgeRewrite, truncationOf, questionsFor, QUESTIONS_COMPACT: COMPACT_QUESTIONS, JUDGE_PRESETS, refine, applyNaturalThreshold, naturalThresholdOf, systemoneVerdict, extractNoul, resolveJudgeKey, QUESTIONS, DEFAULT_BASE_URL, DEFAULT_MODEL };
+module.exports = { judgeRewrite, judgeTimeoutMs, withinHookBudget, MAX_JUDGE_TIMEOUT_MS, truncationOf, questionsFor, QUESTIONS_COMPACT: COMPACT_QUESTIONS, JUDGE_PRESETS, refine, applyNaturalThreshold, naturalThresholdOf, systemoneVerdict, extractNoul, resolveJudgeKey, QUESTIONS, DEFAULT_BASE_URL, DEFAULT_MODEL };
