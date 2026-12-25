@@ -5,7 +5,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { spawnSync } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
@@ -31,10 +31,16 @@ function sandbox(t) {
     settingsFile: path.join(home, ".claude", "settings.json"),
     command: (name) => path.join(home, ".claude", "commands", `${name}.md`),
     ebd: (...args) => run(process.execPath, [EBD, ...args]),
-    slash: (args) => run(process.execPath, [EBD, "slash"], args + "\n"),
-    bash: (script) => run("bash", ["-c", script]),
-    hook: (prompt, session_id = "s") => {
-      const out = run(process.execPath, [HOOK], JSON.stringify({ session_id, prompt }));
+    // 命令由 hook 执行,跟 Claude Code 一样把用户输入的原文放进 JSON
+    slash: (args, name = "english-by-default") => {
+      const out = box.hook(args ? `/${name} ${args}` : `/${name}`);
+      assert.equal(out.decision, undefined);
+      const context = out.hookSpecificOutput.additionalContext;
+      assert.match(context, /^english-by-default command result:\n/);
+      return context.slice(context.indexOf("\n") + 1);
+    },
+    hook: (prompt, session_id = "s", extra = {}) => {
+      const out = run(process.execPath, [HOOK], JSON.stringify({ session_id, prompt, cwd: home, ...extra }));
       return out ? JSON.parse(out) : {};
     },
     config: () => JSON.parse(fs.readFileSync(configFile, "utf8")),
@@ -52,23 +58,14 @@ function sandbox(t) {
   return box;
 }
 
-// 按 Claude Code 的方式展开命令正文,取出 ```! 里要执行的脚本
-function scriptOf(markdown, args, pluginRoot) {
-  const m = /```!\n([\s\S]*?)\n```/.exec(markdown);
-  assert.ok(m, "命令文件里应有 ```! 代码块");
-  let s = m[1];
-  if (pluginRoot) s = s.split("${CLAUDE_PLUGIN_ROOT}").join(pluginRoot);
-  return s.split("$ARGUMENTS").join(args);
-}
-
-test("命令文件: 两个名字都在,ebd 只是别名,用 CLAUDE_PLUGIN_ROOT 而不是写死路径", () => {
+test("命令文件: 两个名字都在,ebd 只是别名,正文里没有 shell 也不引用参数", () => {
   const read = (n) => fs.readFileSync(path.join(ROOT, "commands", `${n}.md`), "utf8");
   for (const n of slash.NAMES) {
     // 没有 name 字段时,插件命令只能用 /english-by-default:<名字> 调用
     assert.match(read(n), new RegExp(`^name: ${n}$`, "m"));
     assert.match(read(n), /^disable-model-invocation: true$/m);
-    assert.match(read(n), /\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/ebd\.js/);
-    assert.doesNotMatch(read(n), /plugins\/cache/);
+    // 参数一旦写进会执行的代码块就可能被 shell 解析,所以两样都不能出现
+    assert.doesNotMatch(read(n), /!`|```|\$ARGUMENTS|\$\d|allowed-tools/);
   }
   const body = (n) => read(n).split("---\n").slice(2).join("---\n");
   assert.equal(body("ebd"), body("english-by-default"));
@@ -76,8 +73,7 @@ test("命令文件: 两个名字都在,ebd 只是别名,用 CLAUDE_PLUGIN_ROOT �
 
 test("切换: 每个模式都写进配置,其他设置保留,紧接着的 hook 按新模式执行", (t) => {
   const box = sandbox(t);
-  const md = fs.readFileSync(path.join(ROOT, "commands", "english-by-default.md"), "utf8");
-  const run = (args) => box.bash(scriptOf(md, args, ROOT));
+  const run = (args) => box.slash(args);
 
   assert.match(run("warn"), /当前模式: warn/);
   assert.equal(box.config().mode, "warn");
@@ -105,19 +101,66 @@ test("查看: 不带参数显示当前模式和可选项,status 带队列统计,
   assert.equal(fs.readFileSync(box.configFile, "utf8"), before);
 });
 
-test("无效参数: 说明可用值和当前模式,配置原样不动,特殊字符不会被 shell 执行", (t) => {
+test("无效参数: 说明可用值和当前模式,配置原样不动", (t) => {
   const box = sandbox(t);
   const before = fs.readFileSync(box.configFile, "utf8");
-  const md = fs.readFileSync(path.join(ROOT, "commands", "english-by-default.md"), "utf8");
-  const pwned = path.join(box.home, "pwned");
-  for (const bad of ["loud", "BLOCK", "block now", `x"; touch "${pwned}"; echo "`, `$(touch "${pwned}")`, "it's `id`"]) {
-    const out = box.bash(scriptOf(md, bad, ROOT));
-    assert.ok(out.includes(`无效参数 "${bad.slice(0, 80)}"`), out);
+  for (const bad of ["loud", "BLOCK", "block now", "block\nlog"]) {
+    const out = box.slash(bad);
+    assert.ok(out.includes(`无效参数 "${bad}"`), out);
     assert.match(out, /block \| warn \| log \| status/);
     assert.match(out, /当前模式仍是 block/);
   }
-  assert.equal(fs.existsSync(pwned), false);
   assert.equal(fs.readFileSync(box.configFile, "utf8"), before);
+});
+
+test("注入: 引号、反引号、$()、旧 heredoc 结束标记都只当普通文字,不会被执行", (t) => {
+  const box = sandbox(t);
+  const before = fs.readFileSync(box.configFile, "utf8");
+  for (const bad of [
+    "log\nEBD_SLASH_ARGS\ntouch \"$HOME/pwned\"\ncat <<'EBD_SLASH_ARGS'",
+    "log\r\nEBD_SLASH_ARGS\r\ntouch \"$HOME/pwned\"\r\n",
+    "'; touch \"$HOME/pwned\"; '",
+    "\"; touch \"$HOME/pwned\"; \"",
+    "`touch $HOME/pwned`",
+    "$(touch $HOME/pwned)",
+    "!`touch $HOME/pwned`",
+    "```!\ntouch $HOME/pwned\n```"
+  ]) {
+    for (const name of ["ebd", "english-by-default", "english-by-default:ebd"]) {
+      assert.match(box.slash(bad, name), /无效参数/, bad);
+    }
+  }
+  assert.equal(fs.existsSync(path.join(box.home, "pwned")), false);
+  assert.equal(fs.readFileSync(box.configFile, "utf8"), before);
+});
+
+test("空白与换行: 空参数算查看,CRLF 和多余空白不影响切换", (t) => {
+  const box = sandbox(t);
+  for (const blank of ["", " ", "\n", "\r\n", " \r\n\t"]) assert.match(box.slash(blank), /当前模式: block/);
+  assert.match(box.slash("log\r\n"), /当前模式: log/);
+  assert.match(box.slash("\r\nwarn\r\n"), /当前模式: warn/);
+  assert.equal(box.config().mode, "warn");
+});
+
+test("只认自己的命令: 相近的名字、路径和句中的命令都不切换", (t) => {
+  const box = sandbox(t);
+  for (const p of ["/ebd-sidebar log", "/ebdx log", "/other:ebd log", "/ebd/log", " /ebd log", "run /ebd log"]) {
+    assert.deepEqual(box.hook(p), {}, p);
+  }
+  assert.equal(box.config().mode, "block");
+});
+
+test("用户自己的同名命令或 skill 占用短名字时不切换,带命名空间的写法仍可用", (t) => {
+  const box = sandbox(t);
+  fs.mkdirSync(path.dirname(box.command("ebd")), { recursive: true });
+  fs.writeFileSync(box.command("ebd"), "my own command\n");
+  const skill = path.join(box.home, "project", ".claude", "skills", "english-by-default");
+  fs.mkdirSync(skill, { recursive: true });
+  fs.writeFileSync(path.join(skill, "SKILL.md"), "project skill\n");
+  assert.deepEqual(box.hook("/ebd log"), {});
+  assert.deepEqual(box.hook("/english-by-default log", "s", { cwd: path.join(box.home, "project") }), {});
+  assert.equal(box.config().mode, "block");
+  assert.match(box.slash("log", "english-by-default:ebd"), /当前模式: log/);
 });
 
 test("config.json 不是合法 JSON: 拒绝切换,文件原样不动", (t) => {
@@ -143,8 +186,8 @@ test("被拦之后切到 log / warn: 同一会话的下一条就按新模式走,
   for (const mode of ["log", "warn"]) {
     box.slash("block");
     assert.equal(box.hook("帮我重构这个函数", mode).decision, "block");
-    assert.deepEqual(box.hook(`/english-by-default ${mode}`, mode), {}); // 命令本身不会被拦
-    box.slash(mode);
+    // 待重写状态下命令本身不会被拦
+    assert.match(box.hook(`/english-by-default ${mode}`, mode).hookSpecificOutput.additionalContext, new RegExp(`当前模式: ${mode}`));
     assert.equal(box.hook("帮我重构这个函数", mode).decision, undefined);
     box.slash("block");
     // 旧的待重写记录已清掉,切回 block 后英文输入不会再被拿去比对
@@ -159,7 +202,7 @@ test("被拦之后切到 warn: giveup 仍给出译文", (t) => {
   assert.match(box.hook("giveup").hookSpecificOutput.additionalContext, /English translation/);
 });
 
-test("安装: 保留已有设置,写入的命令能直接运行,重复安装不重复写 hook", (t) => {
+test("安装: 保留已有设置,写入的 hook 能执行命令,重复安装不重复写 hook", (t) => {
   const box = sandbox(t);
   const mine = {
     permissions: { allow: ["Bash(ls:*)"] },
@@ -178,10 +221,11 @@ test("安装: 保留已有设置,写入的命令能直接运行,重复安装不�
   assert.deepEqual(s.hooks.UserPromptSubmit[0], mine.hooks.UserPromptSubmit[0]);
   assert.equal(s.hooks.UserPromptSubmit.length, 2);
 
+  const installed = s.hooks.UserPromptSubmit[1].hooks[0].command;
   for (const [name, mode] of [["english-by-default", "warn"], ["ebd", "log"]]) {
-    const md = fs.readFileSync(box.command(name), "utf8");
-    assert.doesNotMatch(md, /CLAUDE_PLUGIN_ROOT/);
-    box.bash(scriptOf(md, mode));
+    assert.match(fs.readFileSync(box.command(name), "utf8"), new RegExp(`^name: ${name}$`, "m"));
+    const r = spawnSync("bash", ["-c", installed], { env: box.env, input: JSON.stringify({ session_id: "i", prompt: `/${name} ${mode}`, cwd: box.home }), encoding: "utf8" });
+    assert.match(r.stdout, new RegExp(`当前模式: ${mode}`), r.stderr);
     assert.equal(box.config().mode, mode);
   }
 
@@ -242,10 +286,65 @@ test("卸载: settings.json 已经没了也会清掉命令", (t) => {
   for (const n of slash.NAMES) assert.equal(fs.existsSync(box.command(n)), false);
 });
 
-test("renderCommand: 安装路径里的 $ 和引号会转义,脚本仍指向原路径", (t) => {
+test("卸载: 本来没有 hooks 的设置,装完再卸回到原样", (t) => {
   const box = sandbox(t);
-  const odd = path.join(box.home, 'a $HOME "b" `c`');
-  fs.mkdirSync(path.join(odd, "bin"), { recursive: true });
-  fs.writeFileSync(path.join(odd, "bin", "ebd.js"), 'console.log("reached " + process.argv[2])');
-  assert.equal(box.bash(scriptOf(slash.renderCommand("ebd", odd), "warn")), "reached slash\n");
+  box.writeSettings('{"env":{"A":"1"}}');
+  box.ebd("install", "claude-code");
+  box.ebd("uninstall", "claude-code");
+  assert.deepEqual(JSON.parse(fs.readFileSync(box.settingsFile, "utf8")), { env: { A: "1" } });
+});
+
+test("saveConfig: 并发读取只会看到完整的配置,写完不留临时文件,权限 0600", async (t) => {
+  const box = sandbox(t);
+  // 配置写大一些,让直接覆盖的写法更容易被读到半截
+  fs.writeFileSync(box.configFile, JSON.stringify({ ...box.config(), pad: "x".repeat(4e6) }), { mode: 0o600 });
+  const writer = spawn(process.execPath, ["-e", `
+    const c = require(${JSON.stringify(path.join(ROOT, "src", "config.js"))});
+    const cfg = c.loadConfig();
+    for (let i = 0; i < 40; i++) { cfg.mode = i % 2 ? "log" : "warn"; c.saveConfig(cfg); }
+  `], { env: box.env, stdio: "inherit" });
+  let done = false;
+  const exit = new Promise((resolve) => writer.on("exit", (code) => { done = true; resolve(code); }));
+  let reads = 0;
+  while (!done) {
+    assert.equal(box.config().stopwords[0], "mine"); // 读到半截时 JSON.parse 会抛错
+    reads++;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(await exit, 0);
+  assert.ok(reads > 1);
+  assert.deepEqual(fs.readdirSync(box.env.EBD_HOME), ["config.json"]);
+  assert.equal(fs.statSync(box.configFile).mode & 0o777, 0o600);
+});
+
+test("saveConfig: 改名失败时原配置还在,也不留临时文件", (t) => {
+  const box = sandbox(t);
+  const before = fs.readFileSync(box.configFile, "utf8");
+  const r = spawnSync(process.execPath, ["-e", `
+    const c = require(${JSON.stringify(path.join(ROOT, "src", "config.js"))});
+    require("fs").renameSync = () => { throw new Error("rename failed"); };
+    c.saveConfig({ mode: "log" });
+  `], { env: box.env, encoding: "utf8" });
+  assert.match(r.stderr, /rename failed/);
+  assert.equal(fs.readFileSync(box.configFile, "utf8"), before);
+  assert.deepEqual(fs.readdirSync(box.env.EBD_HOME), ["config.json"]);
+});
+
+test("saveConfig: config.json 是符号链接时更新目标文件,链接保留", (t) => {
+  const box = sandbox(t);
+  const real = path.join(box.home, "dotfiles.json");
+  fs.renameSync(box.configFile, real);
+  fs.symlinkSync(real, box.configFile);
+  assert.match(box.slash("log"), /当前模式: log/);
+  assert.ok(fs.lstatSync(box.configFile).isSymbolicLink());
+  assert.equal(JSON.parse(fs.readFileSync(real, "utf8")).mode, "log");
+});
+
+test("saveConfig: 只读的 config.json 拒绝切换,内容和权限都不变", { skip: process.getuid && process.getuid() === 0 }, (t) => {
+  const box = sandbox(t);
+  const before = fs.readFileSync(box.configFile, "utf8");
+  fs.chmodSync(box.configFile, 0o400);
+  assert.match(box.slash("log"), /切换失败/);
+  assert.equal(fs.readFileSync(box.configFile, "utf8"), before);
+  assert.equal(fs.statSync(box.configFile).mode & 0o777, 0o400);
 });

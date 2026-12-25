@@ -11,10 +11,11 @@ const { judgeRewrite, DEFAULT_BASE_URL, DEFAULT_MODEL, JUDGE_PRESETS } = require
 const { appendTurn } = require("../src/turns");
 const { judgePassed, scoresText } = require("../src/gate");
 const { createRl, StdinClosed, askQuestion } = require("../src/tty");
-const { loadQueue, enqueue, dueEntries, averageOf } = require("../src/queue");
+const { loadQueue, enqueue } = require("../src/queue");
 const reviewMod = require("../src/review");
 const webMod = require("../src/web");
 const slash = require("../src/slash-command");
+const { MODES, setMode, modeLine, fmtDate, statsText } = require("../src/mode");
 
 const HOOK_PATH = path.join(__dirname, "..", "hooks", "claude-code-hook.js");
 
@@ -126,7 +127,7 @@ function uninstallClaudeCode() {
   let settings;
   try { settings = JSON.parse(fs.readFileSync(p, "utf8")); } catch (_) { return console.log("settings.json 不存在。"); }
   const list = settings.hooks && settings.hooks.UserPromptSubmit;
-  if (!list) return console.log("未安装。");
+  if (!list || !list.length) return console.log("未安装。");
   // 只删自己的那一条:用户可能把别的 hook 放在同一组里
   const isOurs = (h) => JSON.stringify(h).includes("english-by-default") || JSON.stringify(h).includes(HOOK_PATH);
   settings.hooks.UserPromptSubmit = list.flatMap((group) => {
@@ -134,6 +135,9 @@ function uninstallClaudeCode() {
     const hooks = group.hooks.filter((h) => !isOurs(h));
     return hooks.length ? [{ ...group, hooks }] : [];
   });
+  // 删空了就把空壳也去掉,不留下安装前没有的键
+  if (!settings.hooks.UserPromptSubmit.length) delete settings.hooks.UserPromptSubmit;
+  if (!Object.keys(settings.hooks).length) delete settings.hooks;
   fs.writeFileSync(p, JSON.stringify(settings, null, 2) + "\n");
   console.log("✅ 已移除 hook。");
 }
@@ -241,10 +245,6 @@ async function cmdX(cfg, argv) {
   process.exit(res.status === null ? 0 : res.status);
 }
 
-function fmtDate(ts) {
-  return new Date(ts).toISOString().slice(0, 16).replace("T", " ");
-}
-
 function cmdList(n) {
   const entries = loadQueue().slice(-n);
   if (!entries.length) return console.log("队列为空。");
@@ -253,52 +253,6 @@ function cmdList(n) {
     console.log("  原文: " + e.original.slice(0, 200));
     console.log("  英文: " + (e.english ? e.english.slice(0, 200) : "(未翻译)"));
   }
-}
-
-function cmdStats() {
-  const cfg = loadConfig();
-  const entries = loadQueue();
-  const due = dueEntries(entries);
-  const scored = entries.filter((e) => e.lastScore !== null);
-  const avg = scored.length ? Math.round(scored.reduce((s, e) => s + e.lastScore, 0) / scored.length) : "-";
-  const nextTs = entries.length ? Math.min(...entries.map((e) => e.nextReview)) : null;
-  console.log(`模式: ${cfg.mode}  队列: ${entries.length}/${cfg.queueSize}  数据目录: ${HOME}`);
-  console.log(`到期待复习: ${due.length}  复习平均分: ${avg}  紧急放行未翻译: ${entries.filter((e) => e.skipped && !e.english).length}`);
-  const acc = averageOf(entries, "accuracy");
-  const nat = averageOf(entries, "naturalScore");
-  console.log(`英文重写均分: 准确性 ${acc === null ? "-" : acc}  地道性 ${nat === null ? "-" : nat}`);
-  if (nextTs) console.log(`最近一次复习到期: ${fmtDate(nextTs)}`);
-}
-
-const MODES = ["block", "warn", "log"];
-
-function setMode(cfg, mode) {
-  cfg.mode = mode;
-  saveConfig(cfg);
-}
-
-function modeLine(cfg) {
-  return `当前模式: ${cfg.mode} (block=阻断 warn=提示 log=放过并记录)`;
-}
-
-// /english-by-default 的后端。参数从 stdin 读,用户输入不会经过 shell 解析。
-// 处理得了的错误也以 0 退出:非 0 会让 Claude Code 中止整条命令,用户只看到一段 shell 报错。
-function cmdSlash(cfg) {
-  const arg = fs.readFileSync(0, "utf8").trim();
-  if (!arg) {
-    console.log(modeLine(cfg));
-    return console.log("切换: /english-by-default block | warn | log    查看统计: /english-by-default status");
-  }
-  if (arg === "status") return cmdStats();
-  if (!MODES.includes(arg)) {
-    return console.log(`❌ 无效参数 "${arg.slice(0, 80)}"。可用: block | warn | log | status。配置没有改动,当前模式仍是 ${cfg.mode}。`);
-  }
-  try {
-    setMode(cfg, arg);
-  } catch (e) {
-    return console.log(`❌ 切换失败: ${e.message}`);
-  }
-  console.log(modeLine(cfg) + "\n已保存,下一条输入起生效。");
 }
 
 async function main() {
@@ -311,9 +265,6 @@ async function main() {
         setMode(cfg, rest[0]);
       }
       console.log(modeLine(cfg));
-      break;
-    case "slash":
-      cmdSlash(cfg);
       break;
     case "install":
       if (rest[0] === "claude-code") installClaudeCode();
@@ -349,7 +300,7 @@ async function main() {
       break;
     case "stats":
     case "status":
-      cmdStats();
+      console.log(statsText(cfg));
       break;
     case "quiz":
       await reviewMod.quiz(cfg, parseInt(rest[0], 10) || 5);

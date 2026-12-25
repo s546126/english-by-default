@@ -3,6 +3,7 @@
 // stdin: {session_id, prompt, ...} → stdout: hook JSON 决策
 const { loadConfig } = require("../src/config");
 const { decide } = require("../src/gate");
+const { parseCommand, runCommand } = require("../src/mode");
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -24,7 +25,12 @@ function readStdin() {
   let result;
   try {
     const cfg = loadConfig();
-    result = decide(cfg, input.session_id || "default", input.prompt || "", "claude-code");
+    // /english-by-default 和 /ebd 在这里执行:参数直接取自 JSON,不经过 shell,
+    // 也不进关卡,所以 block 模式和待重写状态都拦不住它。
+    const arg = process.env.EBD_INTERNAL ? null : parseCommand(input.prompt || "", input.cwd);
+    result = arg === null
+      ? decide(cfg, input.session_id || "default", input.prompt || "", "claude-code")
+      : { action: "allow", additionalContext: "english-by-default command result:\n" + runCommand(cfg, arg) };
   } catch (e) {
     // 任何异常都 fail-open,绝不阻塞用户正常使用
     process.exit(0);

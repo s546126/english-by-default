@@ -161,7 +161,9 @@ function assertConfigReadable(p) {
 }
 
 // config.json 可能含明文 apiKey:只给属主读写。writeFileSync 的 mode 只在
-// 新建文件时生效,已存在的文件(旧版本写成 0644 的)要再 chmod 一次。
+// 新建文件时生效,所以每次都写新的临时文件再改名,旧版本留下的 0644 也会收紧。
+// 改名是原子的:hook 每条输入都会读这个文件,只会读到旧的或新的完整内容,
+// 写到一半失败时原文件也还在。
 function saveConfig(cfg) {
   ensureHome();
   const p = configPath();
@@ -173,8 +175,21 @@ function saveConfig(cfg) {
     out.llm = { ...out.llm };
     delete out.llm.timeoutMs;
   }
-  fs.writeFileSync(p, JSON.stringify(out, null, 2) + "\n", { mode: 0o600 });
-  fs.chmodSync(p, 0o600);
+  let target = p;
+  try {
+    target = fs.realpathSync(p); // 是符号链接时更新它指向的文件,不替换链接本身
+    fs.accessSync(target, fs.constants.W_OK); // 改名不看文件权限,只读的配置要自己拦下
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+  }
+  const tmp = `${target}.tmp.${process.pid}.${Math.random().toString(36).slice(2)}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(out, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    fs.renameSync(tmp, target);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) { /* 可能还没建出来 */ }
+    throw e;
+  }
 }
 
 module.exports = {
