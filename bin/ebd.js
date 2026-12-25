@@ -14,6 +14,7 @@ const { createRl, StdinClosed, askQuestion } = require("../src/tty");
 const { loadQueue, enqueue, dueEntries, averageOf } = require("../src/queue");
 const reviewMod = require("../src/review");
 const webMod = require("../src/web");
+const slash = require("../src/slash-command");
 
 const HOOK_PATH = path.join(__dirname, "..", "hooks", "claude-code-hook.js");
 
@@ -23,8 +24,8 @@ const HELP = `ebd — English by Default
 
 用法:
   ebd mode [block|warn|log]     查看/切换强度: 阻断 | 提示 | 放过并记录
-  ebd install claude-code       安装 Claude Code UserPromptSubmit hook
-  ebd uninstall claude-code     卸载 hook
+  ebd install claude-code       安装 Claude Code hook 和 /english-by-default、/ebd 命令
+  ebd uninstall claude-code     卸载 hook 和命令
   ebd x <tool> [args...]        包装其他 CLI (codex/grok/...),非英文参数先过闸门
   ebd gate "<text>"             脚本用:输出英文版并记录
 
@@ -75,6 +76,21 @@ function claudeSettingsPath() {
   return path.join(os.homedir(), ".claude", "settings.json");
 }
 
+function claudeCommandsDir() {
+  return path.join(os.homedir(), ".claude", "commands");
+}
+
+function installCommands() {
+  const { written, skipped } = slash.installCommands(claudeCommandsDir());
+  if (written.length) console.log(`✅ 已安装命令 ${written.map((n) => "/" + n).join("、")}`);
+  for (const p of skipped) console.log(`⚠️ ${p} 已存在且不是 ebd 写的,没有覆盖。`);
+}
+
+function uninstallCommands() {
+  const removed = slash.uninstallCommands(claudeCommandsDir());
+  if (removed.length) console.log(`✅ 已移除命令 ${removed.map((n) => "/" + n).join("、")}`);
+}
+
 function installClaudeCode() {
   const p = claudeSettingsPath();
   let settings = {};
@@ -92,22 +108,32 @@ function installClaudeCode() {
   settings.hooks = settings.hooks || {};
   const list = settings.hooks.UserPromptSubmit = settings.hooks.UserPromptSubmit || [];
   const already = JSON.stringify(list).includes("english-by-default") || JSON.stringify(list).includes(HOOK_PATH);
-  if (already) return console.log("已安装过,跳过。");
+  if (already) {
+    // 旧版本只装了 hook:重新运行 install 时把命令补上
+    console.log("hook 已安装过,跳过。");
+    return installCommands();
+  }
   list.push({ hooks: [{ type: "command", command: `node "${HOOK_PATH}"`, timeout: HOOK_TIMEOUT_SEC }] });
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, JSON.stringify(settings, null, 2) + "\n");
   console.log(`✅ 已写入 ${p}\n重启 Claude Code 会话后生效。当前模式: ${loadConfig().mode}`);
+  installCommands();
 }
 
 function uninstallClaudeCode() {
+  uninstallCommands(); // settings.json 缺失或没有 hook 时也要清掉命令
   const p = claudeSettingsPath();
   let settings;
   try { settings = JSON.parse(fs.readFileSync(p, "utf8")); } catch (_) { return console.log("settings.json 不存在。"); }
   const list = settings.hooks && settings.hooks.UserPromptSubmit;
   if (!list) return console.log("未安装。");
-  settings.hooks.UserPromptSubmit = list.filter(
-    (m) => !JSON.stringify(m).includes("english-by-default") && !JSON.stringify(m).includes(HOOK_PATH)
-  );
+  // 只删自己的那一条:用户可能把别的 hook 放在同一组里
+  const isOurs = (h) => JSON.stringify(h).includes("english-by-default") || JSON.stringify(h).includes(HOOK_PATH);
+  settings.hooks.UserPromptSubmit = list.flatMap((group) => {
+    if (!isOurs(group) || !Array.isArray(group.hooks)) return [group];
+    const hooks = group.hooks.filter((h) => !isOurs(h));
+    return hooks.length ? [{ ...group, hooks }] : [];
+  });
   fs.writeFileSync(p, JSON.stringify(settings, null, 2) + "\n");
   console.log("✅ 已移除 hook。");
 }
@@ -244,17 +270,50 @@ function cmdStats() {
   if (nextTs) console.log(`最近一次复习到期: ${fmtDate(nextTs)}`);
 }
 
+const MODES = ["block", "warn", "log"];
+
+function setMode(cfg, mode) {
+  cfg.mode = mode;
+  saveConfig(cfg);
+}
+
+function modeLine(cfg) {
+  return `当前模式: ${cfg.mode} (block=阻断 warn=提示 log=放过并记录)`;
+}
+
+// /english-by-default 的后端。参数从 stdin 读,用户输入不会经过 shell 解析。
+// 处理得了的错误也以 0 退出:非 0 会让 Claude Code 中止整条命令,用户只看到一段 shell 报错。
+function cmdSlash(cfg) {
+  const arg = fs.readFileSync(0, "utf8").trim();
+  if (!arg) {
+    console.log(modeLine(cfg));
+    return console.log("切换: /english-by-default block | warn | log    查看统计: /english-by-default status");
+  }
+  if (arg === "status") return cmdStats();
+  if (!MODES.includes(arg)) {
+    return console.log(`❌ 无效参数 "${arg.slice(0, 80)}"。可用: block | warn | log | status。配置没有改动,当前模式仍是 ${cfg.mode}。`);
+  }
+  try {
+    setMode(cfg, arg);
+  } catch (e) {
+    return console.log(`❌ 切换失败: ${e.message}`);
+  }
+  console.log(modeLine(cfg) + "\n已保存,下一条输入起生效。");
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const cfg = loadConfig();
   switch (cmd) {
     case "mode":
       if (rest[0]) {
-        if (!["block", "warn", "log"].includes(rest[0])) return console.log("模式只能是 block | warn | log");
-        cfg.mode = rest[0];
-        saveConfig(cfg);
+        if (!MODES.includes(rest[0])) return console.log("模式只能是 block | warn | log");
+        setMode(cfg, rest[0]);
       }
-      console.log(`当前模式: ${cfg.mode} (block=阻断 warn=提示 log=放过并记录)`);
+      console.log(modeLine(cfg));
+      break;
+    case "slash":
+      cmdSlash(cfg);
       break;
     case "install":
       if (rest[0] === "claude-code") installClaudeCode();

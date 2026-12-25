@@ -63,10 +63,10 @@ You still need this path if you want to use the `ebd` command directly — `ebd 
 git clone https://github.com/s546126/english-by-default.git
 cd english-by-default
 npm link                  # gives you the global `ebd` command
-ebd install claude-code    # writes a UserPromptSubmit hook into ~/.claude/settings.json
+ebd install claude-code    # adds the hook to ~/.claude/settings.json and the slash commands to ~/.claude/commands/
 ```
 
-`ebd uninstall claude-code` reverses the hook installation.
+`ebd uninstall claude-code` removes the hook and the slash commands. Your other Claude Code settings are kept, and a command file of the same name that `ebd` did not write is neither overwritten nor deleted. If you installed the hook with an earlier version, run `ebd install claude-code` again to add the commands.
 
 ### LLM backend
 
@@ -151,6 +151,25 @@ ebd eval --judge llm,systemone --preset laya-coreml-ane   # compare accuracy and
 - `--questions compact|full`, `--on-truncate` and `--timeout-ms` can also be set on their own.
 
 ## Usage
+
+### Switch modes inside Claude Code
+
+```
+/english-by-default                # show the current mode and the options
+/english-by-default block          # strongest: block non-English input until you rewrite it
+/english-by-default warn           # let it through with an English translation
+/english-by-default log            # weakest: let it through, only log it
+/english-by-default status         # current mode plus queue and review counts
+```
+
+`/ebd` is a short alias. If another command already uses one of these names, use the full form `/english-by-default:english-by-default` (plugin install only).
+
+- The mode is saved to `~/.english-by-default/config.json`, the same setting `ebd mode` changes, so it applies to every session. It takes effect from your next prompt, with no restart.
+- If a prompt was just blocked and you switch to `warn` or `log`, the pending rewrite is dropped: send the prompt again and it goes through.
+- An invalid argument changes nothing and lists the valid ones. If `config.json` is not valid JSON, the switch is refused instead of overwriting the file.
+- Claude relays the result, so each use takes one short model turn.
+
+### The `ebd` command
 
 ```bash
 ebd mode block|warn|log     # strength: block | warn | log-and-pass (default: block)

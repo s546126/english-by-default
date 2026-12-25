@@ -45,7 +45,13 @@ function decide(cfg, sessionId, prompt, source) {
   const pending = getPending(sessionId);
 
   if (pending) {
-    return handlePending(cfg, sessionId, text, pending, source);
+    // 被拦之后切到 warn/log(比如 /english-by-default log):新模式从这一条起就要
+    // 生效,不能再按旧的拦截要求重写。命令、cancel、giveup 仍按原来的方式处理。
+    if (cfg.mode === "block" || isCommandPassthrough(text) ||
+        isCancel(text, cfg.cancelWords) || isGiveup(text, cfg.giveupWords)) {
+      return handlePending(cfg, sessionId, text, pending, source);
+    }
+    clearPending(sessionId);
   }
 
   if (text.startsWith("/") || text.startsWith("!")) return { action: "allow" };

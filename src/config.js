@@ -142,11 +142,30 @@ function loadConfig() {
   return merged;
 }
 
+// loadConfig 读不懂 config.json 时会退回默认值。这时再保存,就会用默认值盖掉
+// 用户的 providers / key / 紧急词,所以文件读不了或不是合法 JSON 时拒绝写入。
+function assertConfigReadable(p) {
+  let raw;
+  try {
+    raw = fs.readFileSync(p, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return;
+    throw e;
+  }
+  if (!raw.trim()) return; // 空文件没有可丢的内容
+  try {
+    JSON.parse(raw);
+  } catch (_) {
+    throw new Error(`${p} 不是合法 JSON,为避免覆盖你的设置,没有写入。请先修好这个文件。`);
+  }
+}
+
 // config.json 可能含明文 apiKey:只给属主读写。writeFileSync 的 mode 只在
 // 新建文件时生效,已存在的文件(旧版本写成 0644 的)要再 chmod 一次。
 function saveConfig(cfg) {
   ensureHome();
   const p = configPath();
+  assertConfigReadable(p);
   // 等于默认值的超时不落盘:否则以后再调默认值,已保存过配置的用户又会被
   // 旧默认值钉住(90000 → 20000 就踩过这个坑)。
   const out = { ...cfg };
