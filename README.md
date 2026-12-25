@@ -13,6 +13,8 @@ This plugin stops you from typing prompts to your AI CLI in any language but Eng
 /plugin install english-by-default@english-by-default
 ```
 
+Switch the strength without leaving the session: `/english-by-default block`, `warn` or `log` (short form: `/ebd`). With no argument it shows the current mode.
+
 **Codex, Grok, oh-my-pi, or any other AI CLI:** install the `ebd` command, then put it in front of your tool.
 
 ```bash

@@ -83,10 +83,10 @@ You type: "帮我重构这个函数,保持接口不变"
 git clone https://github.com/s546126/english-by-default.git
 cd english-by-default
 npm link                  # gives you the global `ebd` command
-ebd install claude-code    # writes a UserPromptSubmit hook into ~/.claude/settings.json
+ebd install claude-code    # 把 hook 写进 ~/.claude/settings.json,把斜杠命令写进 ~/.claude/commands/
 ```
 
-`ebd uninstall claude-code` 则会撤销这次钩子安装。
+`ebd uninstall claude-code` 会移除 hook 和斜杠命令。你的其他 Claude Code 设置会保留;同名但不是 `ebd` 写的命令文件,不会覆盖也不会删除。以前用旧版装过 hook 的,重新运行一次 `ebd install claude-code` 就会补上命令。
 
 ### LLM 后端
 
@@ -154,6 +154,25 @@ ebd eval --judge llm,systemone --preset laya-coreml-ane   # 先对比准确率�
 - `--questions compact|full` 可单独切换短问题/完整问题;`--on-truncate`、`--timeout-ms` 同理。
 
 ## 使用方法
+
+### 在 Claude Code 里切换模式
+
+```
+/english-by-default                # 查看当前模式和可选项
+/english-by-default block          # 最强:拦下非英文输入,直到你用英文重写
+/english-by-default warn           # 放行,并附上英文翻译
+/english-by-default log            # 最弱:放行,只做记录
+/english-by-default status         # 当前模式,加上队列和复习统计
+```
+
+`/ebd` 是简写。如果这两个名字已被别的命令占用,用完整写法 `/english-by-default:english-by-default`(仅限插件安装)。
+
+- 模式保存在 `~/.english-by-default/config.json`,和 `ebd mode` 改的是同一项,所以对所有会话生效。从下一条输入起生效,不用重启。
+- 输入刚被拦下时切到 `warn` 或 `log`,那条待重写的记录会作废:重新发送原文即可放行。
+- 参数无效时不改任何设置,并列出可用的值。`config.json` 不是合法 JSON 时会拒绝切换,不会覆盖文件。
+- 结果由 Claude 转述,所以每次使用会占用一轮简短的模型调用。
+
+### `ebd` 命令
 
 ```bash
 ebd mode block|warn|log     # strength: block | warn | log-and-pass (default: block)

@@ -11,9 +11,11 @@ const { judgeRewrite, DEFAULT_BASE_URL, DEFAULT_MODEL, JUDGE_PRESETS } = require
 const { appendTurn } = require("../src/turns");
 const { judgePassed, scoresText } = require("../src/gate");
 const { createRl, StdinClosed, askQuestion } = require("../src/tty");
-const { loadQueue, enqueue, dueEntries, averageOf } = require("../src/queue");
+const { loadQueue, enqueue } = require("../src/queue");
 const reviewMod = require("../src/review");
 const webMod = require("../src/web");
+const slash = require("../src/slash-command");
+const { MODES, setMode, modeLine, fmtDate, statsText } = require("../src/mode");
 
 const HOOK_PATH = path.join(__dirname, "..", "hooks", "claude-code-hook.js");
 
@@ -23,8 +25,8 @@ const HELP = `ebd — English by Default
 
 用法:
   ebd mode [block|warn|log]     查看/切换强度: 阻断 | 提示 | 放过并记录
-  ebd install claude-code       安装 Claude Code UserPromptSubmit hook
-  ebd uninstall claude-code     卸载 hook
+  ebd install claude-code       安装 Claude Code hook 和 /english-by-default、/ebd 命令
+  ebd uninstall claude-code     卸载 hook 和命令
   ebd x <tool> [args...]        包装其他 CLI (codex/grok/...),非英文参数先过闸门
   ebd gate "<text>"             脚本用:输出英文版并记录
 
@@ -75,6 +77,21 @@ function claudeSettingsPath() {
   return path.join(os.homedir(), ".claude", "settings.json");
 }
 
+function claudeCommandsDir() {
+  return path.join(os.homedir(), ".claude", "commands");
+}
+
+function installCommands() {
+  const { written, skipped } = slash.installCommands(claudeCommandsDir());
+  if (written.length) console.log(`✅ 已安装命令 ${written.map((n) => "/" + n).join("、")}`);
+  for (const p of skipped) console.log(`⚠️ ${p} 已存在且不是 ebd 写的,没有覆盖。`);
+}
+
+function uninstallCommands() {
+  const removed = slash.uninstallCommands(claudeCommandsDir());
+  if (removed.length) console.log(`✅ 已移除命令 ${removed.map((n) => "/" + n).join("、")}`);
+}
+
 function installClaudeCode() {
   const p = claudeSettingsPath();
   let settings = {};
@@ -92,22 +109,35 @@ function installClaudeCode() {
   settings.hooks = settings.hooks || {};
   const list = settings.hooks.UserPromptSubmit = settings.hooks.UserPromptSubmit || [];
   const already = JSON.stringify(list).includes("english-by-default") || JSON.stringify(list).includes(HOOK_PATH);
-  if (already) return console.log("已安装过,跳过。");
+  if (already) {
+    // 旧版本只装了 hook:重新运行 install 时把命令补上
+    console.log("hook 已安装过,跳过。");
+    return installCommands();
+  }
   list.push({ hooks: [{ type: "command", command: `node "${HOOK_PATH}"`, timeout: HOOK_TIMEOUT_SEC }] });
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, JSON.stringify(settings, null, 2) + "\n");
   console.log(`✅ 已写入 ${p}\n重启 Claude Code 会话后生效。当前模式: ${loadConfig().mode}`);
+  installCommands();
 }
 
 function uninstallClaudeCode() {
+  uninstallCommands(); // settings.json 缺失或没有 hook 时也要清掉命令
   const p = claudeSettingsPath();
   let settings;
   try { settings = JSON.parse(fs.readFileSync(p, "utf8")); } catch (_) { return console.log("settings.json 不存在。"); }
   const list = settings.hooks && settings.hooks.UserPromptSubmit;
-  if (!list) return console.log("未安装。");
-  settings.hooks.UserPromptSubmit = list.filter(
-    (m) => !JSON.stringify(m).includes("english-by-default") && !JSON.stringify(m).includes(HOOK_PATH)
-  );
+  if (!list || !list.length) return console.log("未安装。");
+  // 只删自己的那一条:用户可能把别的 hook 放在同一组里
+  const isOurs = (h) => JSON.stringify(h).includes("english-by-default") || JSON.stringify(h).includes(HOOK_PATH);
+  settings.hooks.UserPromptSubmit = list.flatMap((group) => {
+    if (!isOurs(group) || !Array.isArray(group.hooks)) return [group];
+    const hooks = group.hooks.filter((h) => !isOurs(h));
+    return hooks.length ? [{ ...group, hooks }] : [];
+  });
+  // 删空了就把空壳也去掉,不留下安装前没有的键
+  if (!settings.hooks.UserPromptSubmit.length) delete settings.hooks.UserPromptSubmit;
+  if (!Object.keys(settings.hooks).length) delete settings.hooks;
   fs.writeFileSync(p, JSON.stringify(settings, null, 2) + "\n");
   console.log("✅ 已移除 hook。");
 }
@@ -215,10 +245,6 @@ async function cmdX(cfg, argv) {
   process.exit(res.status === null ? 0 : res.status);
 }
 
-function fmtDate(ts) {
-  return new Date(ts).toISOString().slice(0, 16).replace("T", " ");
-}
-
 function cmdList(n) {
   const entries = loadQueue().slice(-n);
   if (!entries.length) return console.log("队列为空。");
@@ -229,32 +255,16 @@ function cmdList(n) {
   }
 }
 
-function cmdStats() {
-  const cfg = loadConfig();
-  const entries = loadQueue();
-  const due = dueEntries(entries);
-  const scored = entries.filter((e) => e.lastScore !== null);
-  const avg = scored.length ? Math.round(scored.reduce((s, e) => s + e.lastScore, 0) / scored.length) : "-";
-  const nextTs = entries.length ? Math.min(...entries.map((e) => e.nextReview)) : null;
-  console.log(`模式: ${cfg.mode}  队列: ${entries.length}/${cfg.queueSize}  数据目录: ${HOME}`);
-  console.log(`到期待复习: ${due.length}  复习平均分: ${avg}  紧急放行未翻译: ${entries.filter((e) => e.skipped && !e.english).length}`);
-  const acc = averageOf(entries, "accuracy");
-  const nat = averageOf(entries, "naturalScore");
-  console.log(`英文重写均分: 准确性 ${acc === null ? "-" : acc}  地道性 ${nat === null ? "-" : nat}`);
-  if (nextTs) console.log(`最近一次复习到期: ${fmtDate(nextTs)}`);
-}
-
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const cfg = loadConfig();
   switch (cmd) {
     case "mode":
       if (rest[0]) {
-        if (!["block", "warn", "log"].includes(rest[0])) return console.log("模式只能是 block | warn | log");
-        cfg.mode = rest[0];
-        saveConfig(cfg);
+        if (!MODES.includes(rest[0])) return console.log("模式只能是 block | warn | log");
+        setMode(cfg, rest[0]);
       }
-      console.log(`当前模式: ${cfg.mode} (block=阻断 warn=提示 log=放过并记录)`);
+      console.log(modeLine(cfg));
       break;
     case "install":
       if (rest[0] === "claude-code") installClaudeCode();
@@ -290,7 +300,7 @@ async function main() {
       break;
     case "stats":
     case "status":
-      cmdStats();
+      console.log(statsText(cfg));
       break;
     case "quiz":
       await reviewMod.quiz(cfg, parseInt(rest[0], 10) || 5);

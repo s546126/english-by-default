@@ -142,11 +142,32 @@ function loadConfig() {
   return merged;
 }
 
+// loadConfig 读不懂 config.json 时会退回默认值。这时再保存,就会用默认值盖掉
+// 用户的 providers / key / 紧急词,所以文件读不了或不是合法 JSON 时拒绝写入。
+function assertConfigReadable(p) {
+  let raw;
+  try {
+    raw = fs.readFileSync(p, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return;
+    throw e;
+  }
+  if (!raw.trim()) return; // 空文件没有可丢的内容
+  try {
+    JSON.parse(raw);
+  } catch (_) {
+    throw new Error(`${p} 不是合法 JSON,为避免覆盖你的设置,没有写入。请先修好这个文件。`);
+  }
+}
+
 // config.json 可能含明文 apiKey:只给属主读写。writeFileSync 的 mode 只在
-// 新建文件时生效,已存在的文件(旧版本写成 0644 的)要再 chmod 一次。
+// 新建文件时生效,所以每次都写新的临时文件再改名,旧版本留下的 0644 也会收紧。
+// 改名是原子的:hook 每条输入都会读这个文件,只会读到旧的或新的完整内容,
+// 写到一半失败时原文件也还在。
 function saveConfig(cfg) {
   ensureHome();
   const p = configPath();
+  assertConfigReadable(p);
   // 等于默认值的超时不落盘:否则以后再调默认值,已保存过配置的用户又会被
   // 旧默认值钉住(90000 → 20000 就踩过这个坑)。
   const out = { ...cfg };
@@ -154,8 +175,21 @@ function saveConfig(cfg) {
     out.llm = { ...out.llm };
     delete out.llm.timeoutMs;
   }
-  fs.writeFileSync(p, JSON.stringify(out, null, 2) + "\n", { mode: 0o600 });
-  fs.chmodSync(p, 0o600);
+  let target = p;
+  try {
+    target = fs.realpathSync(p); // 是符号链接时更新它指向的文件,不替换链接本身
+    fs.accessSync(target, fs.constants.W_OK); // 改名不看文件权限,只读的配置要自己拦下
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+  }
+  const tmp = `${target}.tmp.${process.pid}.${Math.random().toString(36).slice(2)}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(out, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    fs.renameSync(tmp, target);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) { /* 可能还没建出来 */ }
+    throw e;
+  }
 }
 
 module.exports = {
