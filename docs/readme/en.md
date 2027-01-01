@@ -63,8 +63,10 @@ You still need this path if you want to use the `ebd` command directly — `ebd 
 git clone https://github.com/s546126/english-by-default.git
 cd english-by-default
 npm link                  # gives you the global `ebd` command
-ebd install claude-code    # adds the hook to ~/.claude/settings.json and the slash commands to ~/.claude/commands/
+ebd install claude-code    # skip this line if you installed the plugin; adds the hook to ~/.claude/settings.json and the slash commands to ~/.claude/commands/
 ```
+
+Use the plugin or `ebd install claude-code`, not both: each one registers the same hook, so every rewrite would be judged and logged twice. `ebd install claude-code` does nothing when the plugin is already enabled in `~/.claude/settings.json`.
 
 `ebd uninstall claude-code` removes the hook and the slash commands. Your other Claude Code settings are kept, and a command file of the same name that `ebd` did not write is neither overwritten nor deleted. If you installed the hook with an earlier version, run `ebd install claude-code` again to add the commands.
 
@@ -189,7 +191,7 @@ Claude Code gets a native hook. Everything else runs through a wrapper that gate
 ```bash
 ebd x codex exec "帮我把这个接口改成分页的"
 ebd x grok "解释一下这段代码"
-ebd gate "帮我写个爬虫"     # non-interactive: prints the English version and logs the pair, good for scripts
+ebd gate "帮我写个爬虫"     # non-interactive: prints the English version and logs the pair, good for scripts; if translation fails it prints the original and says so on stderr
 ```
 
 `ebd x` only inspects text passed to it *as command-line arguments* — it cannot see anything you type into an interactive REPL/TUI after the wrapped tool starts (that input goes straight to the child process's stdin). See [`docs/ADAPTERS.md`](../ADAPTERS.md) for per-tool details, including which CLIs have their own native `UserPromptSubmit`-style hook you can point at `hooks/claude-code-hook.js` directly instead of using the wrapper.
@@ -248,7 +250,7 @@ Starts a local read-only dashboard (plain Node `http`, no dependencies) showing:
 npm test
 ```
 
-Runs the zero-dependency unit test suite (`node --test test/unit.test.js`, covering `detect.js`, `queue.js`, `state.js`, `llm.js`'s `extractJSON`, and `i18n.js`) followed by the smoke test (`test/smoke.sh`), which drives the full hook pipeline end-to-end against a fake LLM stub (`test/fake-llm.js`) — no real LLM calls are made.
+Runs the zero-dependency unit test suite (`node --test`: the modules in `src/`, the slash commands, and the `ebd` command itself) followed by the smoke test (`test/smoke.sh`), which drives the full hook pipeline end-to-end against a fake LLM stub (`test/fake-llm.js`) — no real LLM calls are made.
 
 ## License
 

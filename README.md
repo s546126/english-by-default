@@ -22,6 +22,8 @@ git clone https://github.com/s546126/english-by-default.git && cd english-by-def
 ebd x codex exec "your prompt"   # or: ebd x grok "...", ebd x omp "...", etc.
 ```
 
+You need Node.js 18 or later, and a model to translate and judge. By default that is the `claude` command, already signed in; `ebd provider presets` lists the alternatives. Without one, nothing is blocked for long: your text goes through as typed. To remove the command, run `npm rm -g english-by-default`.
+
 Exact steps per tool (including which ones have a native hook instead of the wrapper) are in [docs/ADAPTERS.md](docs/ADAPTERS.md).
 
 ## Pick your language — this page won't block you

@@ -53,6 +53,7 @@ const HELP = `ebd — English by Default
                                  查看/配置语义判官 (默认 llm;systemone = 决策模型: Jev / Ollaya / laya-coreml / ANE)
   ebd judge presets             快速判官预设: jev / ollaya / laya-coreml / laya-coreml-ane
   ebd config                    打印配置路径与内容 (key 会打码)
+  ebd --version | --help        版本号 | 这份帮助
 `;
 
 function maskKey(k) {
@@ -92,6 +93,12 @@ function uninstallCommands() {
   if (removed.length) console.log(`✅ 已移除命令 ${removed.map((n) => "/" + n).join("、")}`);
 }
 
+// 插件自带同一个 hook。两份都装上时,每句重写会被判两次、入队两次。
+function pluginEnabled(settings) {
+  return Object.entries(settings.enabledPlugins || {})
+    .some(([id, on]) => on === true && id.startsWith("english-by-default@"));
+}
+
 function installClaudeCode() {
   const p = claudeSettingsPath();
   let settings = {};
@@ -105,6 +112,12 @@ function installClaudeCode() {
       process.exit(1);
     }
     // ENOENT:文件真的不存在,用空对象新建
+  }
+  if (pluginEnabled(settings)) {
+    const both = JSON.stringify((settings.hooks || {}).UserPromptSubmit || []).includes("claude-code-hook.js");
+    console.log("Claude Code 插件 english-by-default 已启用,它自带 hook 和命令,不用再装一份。");
+    if (both) console.log("⚠️ settings.json 里还有一份手动安装的 hook,每句话会被判两次。运行 ebd uninstall claude-code 移除它(插件不受影响)。");
+    return;
   }
   settings.hooks = settings.hooks || {};
   const list = settings.hooks.UserPromptSubmit = settings.hooks.UserPromptSubmit || [];
@@ -261,7 +274,11 @@ async function main() {
   switch (cmd) {
     case "mode":
       if (rest[0]) {
-        if (!MODES.includes(rest[0])) return console.log("模式只能是 block | warn | log");
+        if (!MODES.includes(rest[0])) {
+          console.error("模式只能是 block | warn | log");
+          process.exitCode = 1;
+          return;
+        }
         setMode(cfg, rest[0]);
       }
       console.log(modeLine(cfg));
@@ -285,13 +302,21 @@ async function main() {
       let english = null;
       try {
         english = translate(cfg, text);
-      } catch (_) { /* 翻译失败,原样输出 */ }
+      } catch (e) {
+        // stdout 只放可用的文本,失败原因走 stderr:否则脚本会把没翻译的原文当成英文
+        console.error(`ebd: 翻译失败,已原样输出: ${e.message.trim()}`);
+      }
       enqueue(cfg, { original: text, english, mode: "gate", source: "gate" });
       console.log(english || text);
       break;
     }
     case "web": {
-      const port = parseInt(rest[0], 10) || 4173;
+      const port = rest[0] === undefined ? 4173 : Number(rest[0]);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        console.error(`端口要是 1 到 65535 的整数: ${rest[0]}`);
+        process.exitCode = 1;
+        break;
+      }
       webMod.startServer(cfg, port);
       break;
     }
@@ -431,8 +456,19 @@ async function main() {
       console.log(path.join(HOME, "config.json"));
       console.log(JSON.stringify(redactConfig(cfg), null, 2));
       break;
-    default:
+    case "--version":
+    case "-v":
+      console.log(require("../package.json").version);
+      break;
+    case undefined:
+    case "help":
+    case "--help":
+    case "-h":
       console.log(HELP);
+      break;
+    default:
+      console.error(`ebd: 没有这个命令: ${cmd}。用 ebd --help 看全部命令。`);
+      process.exitCode = 1;
   }
 }
 
